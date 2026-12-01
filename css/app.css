@@ -149,6 +149,32 @@ textarea.inp{min-height:120px;resize:vertical}
 /* 管理系統公告專區嵌入（?embed=dzy，2026-10-20）：標題列與「公告／歷史區」切換交給管理系統的頁頂分頁列 */
 .embed-dzy header.top,.embed-dzy #app>.tabs{display:none}
 .embed-dzy #app>.seg{margin-top:12px}
+/* 2026-12-01 v0.8.4：公告專區嵌入時（寬螢幕）內容放大、填滿可用寬度，不再縮在中間 600px 窄欄（主管反映像縮小版）。
+   只在 body.embed-dzy 且寬度 >700px 生效；排除公告管理分頁（embed-admin）；單獨開網址與手機版不受影響。 */
+@media (min-width:701px){
+  .embed-dzy:not(.embed-admin) .wrap{max-width:1280px;padding:0 32px 96px}
+  .embed-dzy:not(.embed-admin) .seg{padding:4px;gap:4px;border-radius:14px;margin-bottom:16px}
+  .embed-dzy:not(.embed-admin) .seg button{padding:11px 0;font-size:17px;border-radius:11px}
+  .embed-dzy:not(.embed-admin) .seg .n{min-width:22px;height:22px;line-height:22px;border-radius:11px;font-size:13px}
+  .embed-dzy:not(.embed-admin) .card{padding:20px 26px;margin-bottom:14px}
+  .embed-dzy:not(.embed-admin) .card h3{font-size:20px;margin-bottom:8px;padding-right:26px}
+  .embed-dzy:not(.embed-admin) .meta{font-size:15px;gap:6px 14px}
+  .embed-dzy:not(.embed-admin) .tag{font-size:13.5px;line-height:23px;padding:0 9px}
+  .embed-dzy:not(.embed-admin) .pinmark{font-size:14.5px}
+  .embed-dzy:not(.embed-admin) .unread{top:22px;right:20px;width:11px;height:11px}
+  .embed-dzy:not(.embed-admin) .months button{font-size:15px;padding:6px 16px}
+  .embed-dzy:not(.embed-admin) .hint,.embed-dzy:not(.embed-admin) .empty{font-size:15px}
+  /* 公告內容／簽名面板／附件檢視 */
+  .embed-dzy:not(.embed-admin) .sheet{max-width:min(960px,100%)}
+  .embed-dzy:not(.embed-admin) .sheet .bar b{font-size:17px}
+  .embed-dzy:not(.embed-admin) .sheet .body{padding:18px 26px}
+  .embed-dzy:not(.embed-admin) .sheet h2{font-size:24px}
+  .embed-dzy:not(.embed-admin) .content{font-size:16.5px;padding:18px 22px}
+  .embed-dzy:not(.embed-admin) .file .fn{font-size:16px}
+  .embed-dzy:not(.embed-admin) .sg-pad{height:340px}
+  .embed-dzy:not(.embed-admin) .page{max-width:900px}
+  .embed-dzy:not(.embed-admin) .grid{max-width:1200px}
+}
 /* 管理系統新外觀（2026-11-16）：嵌在管理系統且網址帶 ui=new 時（body.embed-dzy.ui-new），色票換成管理系統新外觀（Apple 淺灰底＋Apple 藍）。品牌標籤色（墨竹亭／小辛辣／央廚）不動。 */
 .embed-dzy.ui-new,.embed-admin.ui-new{--bg:#f5f5f7;--ink:#1d1d1f;--sub:#6e6e73;--line:#d2d2d7;--brand:#0066cc;--soft:#fafafa;--dot:#d70015;--shadow:0 1px 2px rgba(0,0,0,.04)}
 .ui-new .seg{background:#e5e5ea}
