@@ -136,9 +136,9 @@ var Admin = (function () {
   function formHTML() {
     if (!a.draft) startEdit(null);
     var d = a.draft, all = d.units.length === 3;
-    return '<div class="panel">' +
+    return '<div class="panel"><div class="fcols"><div class="fc1">' +   // fcols／fc1／fc2：只有嵌入管理系統的寬螢幕才用 css 排成兩欄，其他情況照原本由上往下
       '<label class="f">標題 *</label><input class="inp" id="fTitle" maxlength="60">' +
-      '<label class="f">內容</label><textarea class="inp" id="fBody" maxlength="' + L.BODY_MAX + '"></textarea>' +
+      '<label class="f">內容</label><textarea class="inp" id="fBody" maxlength="' + L.BODY_MAX + '"></textarea></div><div class="fc2">' +
       '<label class="f">顯示單位 *</label><div class="chk"><label><input type="checkbox" id="uAll"' + (all ? ' checked' : '') + '> 全部</label>' +
       L.UNITS.map(function (u) { return '<label><input type="checkbox" class="uOne" value="' + u.id + '"' + (d.units.indexOf(u.id) >= 0 ? ' checked' : '') + '> ' + u.name + '</label>'; }).join('') + '</div>' +
       '<div class="row dates"><div><label class="f">上架日 *</label><input class="inp" type="date" id="fPub"></div>' +
@@ -150,7 +150,7 @@ var Admin = (function () {
         return '<div class="file">' + UI.ficon(f.type) + '<span class="fn">' + esc(f.name) + '</span><span class="fs">' + L.fmtSize(f.size) + '</span><button class="btn ghost small" data-rmf="' + i + '">移除</button></div>';
       }).join('') + '</div>' +
       (a.files.length < L.MAX_FILES ? '<input type="file" id="fFile" multiple accept=".pdf,.doc,.docx,.xls,.xlsx">' : '') +
-      (a.upMsg ? '<div class="upbar" id="upMsg"></div>' : '') +
+      (a.upMsg ? '<div class="upbar" id="upMsg"></div>' : '') + '</div></div>' +
       '<div class="err" id="fErr"></div><div style="height:14px"></div>' +
       '<button class="btn primary" id="fSave">' + (a.edit ? '儲存修改' : '上架公告') + '</button>' +
       (a.edit ? '<div style="height:8px"></div><button class="btn ghost" id="fCancel">取消編輯</button>' : '') + '</div>';

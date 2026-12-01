@@ -149,31 +149,62 @@ textarea.inp{min-height:120px;resize:vertical}
 /* 管理系統公告專區嵌入（?embed=dzy，2026-10-20）：標題列與「公告／歷史區」切換交給管理系統的頁頂分頁列 */
 .embed-dzy header.top,.embed-dzy #app>.tabs{display:none}
 .embed-dzy #app>.seg{margin-top:12px}
-/* 2026-12-01 v0.8.4：公告專區嵌入時（寬螢幕）內容放大、填滿可用寬度，不再縮在中間 600px 窄欄（主管反映像縮小版）。
-   只在 body.embed-dzy 且寬度 >700px 生效；排除公告管理分頁（embed-admin）；單獨開網址與手機版不受影響。 */
+/* 2026-12-01 v0.8.4／v0.8.5：公告專區嵌入時（寬螢幕）內容放大、滿版顯示，不再縮在中間窄欄。
+   只在 body.embed-dzy 且寬度 >700px 生效；單獨開網址與手機版不受影響。
+   公告管理／新增公告分頁（?embed=dzy&view=posts|new）body 同時有 embed-dzy 與 embed-admin，那兩頁整頁是 .sheet，另列在後面。 */
 @media (min-width:701px){
-  .embed-dzy:not(.embed-admin) .wrap{max-width:1280px;padding:0 32px 96px}
-  .embed-dzy:not(.embed-admin) .seg{padding:4px;gap:4px;border-radius:14px;margin-bottom:16px}
-  .embed-dzy:not(.embed-admin) .seg button{padding:11px 0;font-size:17px;border-radius:11px}
-  .embed-dzy:not(.embed-admin) .seg .n{min-width:22px;height:22px;line-height:22px;border-radius:11px;font-size:13px}
-  .embed-dzy:not(.embed-admin) .card{padding:20px 26px;margin-bottom:14px}
-  .embed-dzy:not(.embed-admin) .card h3{font-size:20px;margin-bottom:8px;padding-right:26px}
-  .embed-dzy:not(.embed-admin) .meta{font-size:15px;gap:6px 14px}
-  .embed-dzy:not(.embed-admin) .tag{font-size:13.5px;line-height:23px;padding:0 9px}
-  .embed-dzy:not(.embed-admin) .pinmark{font-size:14.5px}
-  .embed-dzy:not(.embed-admin) .unread{top:22px;right:20px;width:11px;height:11px}
-  .embed-dzy:not(.embed-admin) .months button{font-size:15px;padding:6px 16px}
-  .embed-dzy:not(.embed-admin) .hint,.embed-dzy:not(.embed-admin) .empty{font-size:15px}
-  /* 公告內容／簽名面板／附件檢視 */
-  .embed-dzy:not(.embed-admin) .sheet{max-width:min(960px,100%)}
-  .embed-dzy:not(.embed-admin) .sheet .bar b{font-size:17px}
-  .embed-dzy:not(.embed-admin) .sheet .body{padding:18px 26px}
-  .embed-dzy:not(.embed-admin) .sheet h2{font-size:24px}
-  .embed-dzy:not(.embed-admin) .content{font-size:16.5px;padding:18px 22px}
-  .embed-dzy:not(.embed-admin) .file .fn{font-size:16px}
-  .embed-dzy:not(.embed-admin) .sg-pad{height:340px}
-  .embed-dzy:not(.embed-admin) .page{max-width:900px}
-  .embed-dzy:not(.embed-admin) .grid{max-width:1200px}
+  .embed-dzy .wrap{max-width:none;padding:0 32px 96px}
+  .embed-dzy .seg{padding:4px;gap:4px;border-radius:14px;margin-bottom:16px}
+  .embed-dzy .seg button{padding:11px 0;font-size:17px;border-radius:11px}
+  .embed-dzy .seg .n{min-width:22px;height:22px;line-height:22px;border-radius:11px;font-size:13px}
+  .embed-dzy .card{padding:20px 26px;margin-bottom:14px}
+  .embed-dzy .card h3{font-size:20px;margin-bottom:8px;padding-right:26px}
+  .embed-dzy .meta{font-size:15px;gap:6px 14px}
+  .embed-dzy .tag{font-size:13.5px;line-height:23px;padding:0 9px}
+  .embed-dzy .pinmark{font-size:14.5px}
+  .embed-dzy .unread{top:22px;right:20px;width:11px;height:11px}
+  .embed-dzy .months button{font-size:15px;padding:6px 16px}
+  .embed-dzy .hint,.embed-dzy .empty{font-size:15px}
+  /* 公告內容／簽名面板／附件檢視（彈窗） */
+  .embed-dzy:not(.embed-admin) .sheet{max-width:min(1200px,100%)}
+  .embed-dzy .sheet .bar b{font-size:17px}
+  .embed-dzy .sheet .body{padding:18px 26px}
+  .embed-dzy .sheet h2{font-size:24px}
+  .embed-dzy .content{font-size:16.5px;padding:18px 22px}
+  .embed-dzy .file .fn{font-size:16px}
+  .embed-dzy .sg-pad{height:340px}
+  .embed-dzy .page{max-width:900px}
+  .embed-dzy .grid{max-width:1200px}
+  /* 公告管理／新增公告：整頁滿版，字級與公告頁一致 */
+  .embed-admin .wrap{padding-bottom:0!important}   /* 空的 .wrap 的底部留白不要把整頁往下推 */
+  .embed-admin .sheet{max-width:none;margin:0}
+  .embed-admin .sheet .bar{padding:16px 32px 12px}
+  .embed-admin .sheet .bar b{font-size:22px}
+  .embed-admin .sheet .body{padding:20px 32px 48px}
+  .embed-admin .quota{font-size:15px}
+  .embed-admin .months{gap:8px;margin-bottom:14px}
+  .embed-admin .months button{font-size:16px;padding:8px 20px}
+  .embed-admin .panel{padding:22px 28px}
+  .embed-admin .arow{padding:18px 0}
+  .embed-admin .arow .t{font-size:20px;line-height:1.5}
+  .embed-admin .arow .meta{font-size:15px;gap:6px 14px}
+  .embed-admin .status{font-size:13.5px;line-height:23px;padding:0 9px}
+  .embed-admin .prog{height:8px;margin-top:8px}
+  .embed-admin .acts{gap:10px;margin-top:12px}
+  .embed-admin .btn.small{font-size:15px;padding:9px 18px}
+  .embed-admin .names{gap:8px}
+  .embed-admin .names span{font-size:15px;padding:3px 13px}
+  .embed-admin .names span img{height:56px!important}
+  .embed-admin .hint,.embed-admin .err,.embed-admin .upbar{font-size:15px}
+  /* 新增／編輯表單：左欄標題與內容、右欄單位／日期／置頂／附件，兩欄排版避免欄位過寬 */
+  .embed-admin .fcols{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:12px 44px;align-items:start}
+  .embed-admin label.f{font-size:15.5px;margin:14px 0 6px}
+  .embed-admin .fc1 label.f:first-child,.embed-admin .fc2 label.f:first-child{margin-top:0}
+  .embed-admin .inp{font-size:16.5px;padding:12px 14px}
+  .embed-admin textarea.inp{min-height:420px;line-height:1.7}
+  .embed-admin .chk label{font-size:16px;padding:8px 14px}
+  .embed-admin input[type=file]{font-size:15px}
+  .embed-admin .btn#fSave,.embed-admin .btn#fCancel{width:auto;min-width:280px;font-size:16.5px;padding:14px 28px}
 }
 /* 管理系統新外觀（2026-11-16）：嵌在管理系統且網址帶 ui=new 時（body.embed-dzy.ui-new），色票換成管理系統新外觀（Apple 淺灰底＋Apple 藍）。品牌標籤色（墨竹亭／小辛辣／央廚）不動。 */
 .embed-dzy.ui-new,.embed-admin.ui-new{--bg:#f5f5f7;--ink:#1d1d1f;--sub:#6e6e73;--line:#d2d2d7;--brand:#0066cc;--soft:#fafafa;--dot:#d70015;--shadow:0 1px 2px rgba(0,0,0,.04)}
