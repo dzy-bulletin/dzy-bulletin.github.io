@@ -271,7 +271,7 @@ var Admin = (function () {
     var until = L.fmtMD(L.today(new Date(d.exp)));
     var msg = name + ' 你好，你的「鼎兆元電子佈告欄」啟用碼：' + d.code + '（' + until + ' 前有效，只能用一次）。\n打開 https://dzy-bulletin.github.io → 選你的名字 →「第一次使用／主管給了啟用碼」→ 輸入啟用碼並設定自己的 4 位數密碼。';
     var s = UI.sheet('<div class="bar"><b>' + esc(name) + ' 的啟用碼</b><button id="cdBack">完成</button></div><div class="body">' +
-      '<div id="codeVal" style="font-size:2.2rem;font-weight:700;letter-spacing:.3em;text-align:center;margin:8px 0">' + esc(d.code) + '</div>' +
+      '<div id="codeVal" style="font-size:calc(2.2rem * var(--fz));font-weight:700;letter-spacing:.3em;text-align:center;margin:8px 0">' + esc(d.code) + '</div>' +
       '<div class="hint" style="margin:0 0 10px">' + until + ' 前有效、只能用一次，輸錯 3 次作廢。<b>這組碼只顯示這一次</b>，關掉就看不到了（忘了就再產生一組，舊的會作廢）。請只告訴本人。</div>' +
       '<button class="btn primary" id="cdCopy">複製給同仁的訊息</button></div>');
     s.querySelector('#cdCopy').onclick = function () { copyText(msg).then(function (ok) { if (ok) UI.toast('已複製，請私訊給本人'); else showText(msg); }); };

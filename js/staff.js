@@ -32,6 +32,8 @@ var Staff = (function () {
       // 2026-10-20：嵌在管理系統裡不顯示自己的藍色標題列；「公告／歷史區」改由管理系統頁頂分頁列切換（css .embed-dzy）
       document.body.classList.add('embed-dzy');
       if (/(?:^|[?&])ui=new(?:&|#|$)/.test(location.search)) document.body.classList.add('ui-new');   // 管理系統新外觀（2026-11-16，css 最後一段）
+      // 字體大小（2026-12-05，js/fz.js）：開頁時網址帶 fz=1／2／3（沒帶或不合法＝1）；之後管理系統改了再用 postMessage 通知。含公告管理／新增公告分頁
+      FZ.apply(document.body, FZ.fromSearch(location.search)); listenFz();
       listenNav();
       // 管理系統「公告管理／新增公告」分頁（?embed=dzy&view=posts|new）：換管理憑證，整頁就是設定畫面
       var av = new URLSearchParams(location.search).get('view');
@@ -72,6 +74,14 @@ var Staff = (function () {
       if (UI.sheetOpen()) UI.closeSheet();   // 公告內容還開著就關掉（跟按分頁一樣回到清單）
       if (v.tab === embedTab && (embedTab === 'hist' ? v.hist : v.board)) return;
       v.tab = embedTab; show();
+    });
+  }
+  // 管理系統改了字體大小 → {type:'dzy-fz', fz:1|2|3}。只認 CFG.DZY_ORIGIN 的上層視窗；即時換、不重新載入；網址的 fz= 跟著改
+  function listenFz() {
+    window.addEventListener('message', function (e) {
+      if (e.origin !== CFG.DZY_ORIGIN || e.source !== window.parent) return;
+      var n = FZ.fromMessage(e.data);
+      if (n) FZ.syncUrl(location, history, FZ.apply(document.body, n));
     });
   }
   function dzySso(fallback) {
