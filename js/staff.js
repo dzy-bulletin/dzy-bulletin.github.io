@@ -27,7 +27,7 @@ var Staff = (function () {
     // LINE 自動登入（line.html）失敗時留下的一次性提示：顯示一次就刪
     var flash = UI.store.get('flash'); if (flash) UI.store.del('flash');
     // msg：管理系統自動登入沒成功的原因（沒對到名單、暫時連不上…），有就取代 flash 讓同仁知道為什麼要選名字（審查 #42-3）
-    function normal(msg) { var m = msg || flash; if (loggedIn()) { show(); if (m) UI.toast(m); } else picker(true, undefined, m); }
+    function normal(msg, link) { var m = msg || flash; if (loggedIn()) { show(); if (m) UI.toast(m); } else picker(true, undefined, m, link); }
     if (embedDzy()) {
       // 2026-10-20：嵌在管理系統裡不顯示自己的藍色標題列；「公告／歷史區」改由管理系統頁頂分頁列切換（css .embed-dzy）
       document.body.classList.add('embed-dzy');
@@ -93,7 +93,7 @@ var Staff = (function () {
         if (old && old.id !== d.me.id) clearMe();
         saveLogin(d);
         // 瀏覽器擋第三方儲存時（例如 Chrome 封鎖第三方 Cookie）寫入會被吞掉：看起來登入了、下一個動作卻被登出（審查 #42-4）
-        if (UI.store.get('token') !== d.token) return fallback('這個瀏覽器擋住了框框裡的登入資料，請改用一般瀏覽器（Chrome／Safari）開管理系統');
+        if (UI.store.get('token') !== d.token) return fallback('這個瀏覽器擋住了框框裡的登入資料，請改用一般瀏覽器（Chrome／Safari）開管理系統', true);   // true＝提示後面附「在新分頁開啟公告」連結（管理系統頁頂已沒有這個連結）
         v.unit = L.homeTab(d.me.unit); v.tab = embedTab; v.board = v.hist = null;
         UI.toast('你好，' + d.me.name);
         if (d.board) { v.board = d.board; cacheBoard(d.board); renderMe(); render(); } else if (v.tab !== 'hist') loadBoard();
@@ -159,7 +159,7 @@ var Staff = (function () {
       .then(function (r) { return r.ok ? r.text() : null; }).then(function (x) { clearTimeout(t); return parseCsv(x); }, function () { clearTimeout(t); return null; });
   }
 
-  function picker(force, unit, notice) {
+  function picker(force, unit, notice, openLink) {   // openLink：提示後面附「在新分頁開啟公告」（獨立網址、不帶任何參數）
     var lock = force === true, people = null, shown = false, done = false;
     var GROUPS = L.UNITS.concat([{ id: 'hq', name: '總部' }]);
     var grp = function (u) { return u.indexOf('hq-') === 0 ? 'hq' : u; };
@@ -185,7 +185,7 @@ var Staff = (function () {
           '<div class="picklist">' + (list.map(function (p) { return '<button data-pick="' + esc(p.id) + '">' + esc(p.name) + (p.locked ? ' 🔒' : '') + (cur === 'hq' ? '<br><small style="color:var(--sub);font-weight:400">' + L.STAFF_UNIT_NAME[p.unit].replace('總部', '') + '</small>' : '') + '</button>'; }).join('') || '<div class="hint" style="grid-column:1/-1">這個單位還沒有同仁名單</div>') + '</div>';
       }
       var s = UI.sheet(head + '<div class="body">' +
-        (notice ? '<div class="err" id="pkNotice" style="margin:0 0 8px">' + esc(notice) + '</div>' : '') +
+        (notice ? '<div class="err" id="pkNotice" style="margin:0 0 8px">' + esc(notice) + (openLink ? ' <a href="' + esc(location.origin + location.pathname) + '" target="_blank" rel="noopener" id="pkOpen" style="white-space:nowrap">在新分頁開啟公告</a>' : '') + '</div>' : '') +
         '<div class="hint" style="margin:0 0 10px">選自己的名字並輸入 4 位數密碼（第一次使用會請你設定）。這支手機會記住你，按「我已閱讀」時會請你手寫簽名。</div>' +
         '<div class="seg">' + GROUPS.map(function (u) { return '<button data-pu="' + u.id + '" class="' + (u.id === cur ? 'on' : '') + '">' + u.name + '</button>'; }).join('') + '</div>' +
         body + '<div class="hint" style="margin-top:14px">' + (CFG.DEV ? '找不到自己的名字？請洽主管在「設定 → 同仁名單」新增。' : '找不到自己的名字？請洽人資在管理系統「同仁名單」新增，或從管理系統「公告專區」直接進來。') + '</div>' +
