@@ -208,6 +208,7 @@ textarea.inp{min-height:120px;resize:vertical}
 .bm-seg button span{font-weight:500}
 .bm-seg button.on{background:#fff;color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.1)}
 .bm-seg button:focus-visible,.bm-r:focus-visible,.bf-add:focus-visible{outline:2px solid var(--brand);outline-offset:1px}
+@media (max-width:400px){.bm-seg button{padding:7px 11px}}
 /* -- 公告管理：清單＋面板 -- */
 .bm-main{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-items:start}
 .bm-left{min-width:0}
@@ -265,7 +266,7 @@ textarea.inp{min-height:120px;resize:vertical}
   .bm[data-panel="1"] .bm-head,.bm[data-panel="1"] .bm-r{grid-template-columns:minmax(0,1fr) 84px 50px 128px 24px;column-gap:10px}
   .bm[data-panel="1"] .bm-prog{width:40px}
   .bm[data-panel="1"] .bm-p{gap:8px}
-  .bm-panel{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow-y:auto}
+  .bm-panel{position:sticky;top:12px;max-height:calc(100vh - 96px);overflow-y:auto}
 }
 /* 中間寬度：面板從右邊滑出蓋在清單上 */
 @media (min-width:861px) and (max-width:980px){
