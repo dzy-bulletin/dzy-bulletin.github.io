@@ -76,7 +76,7 @@ var Admin = (function () {
       ? '<div class="bar"><b>' + title() + '</b></div><div class="body">'
       : '<div class="bar"><b>設定</b><button id="lock">登出</button><button data-close>關閉</button></div><div class="body">' +
         '<div class="seg">' + tabs.map(function (t) { return '<button data-at="' + t[0] + '" class="' + (a.tab === t[0] ? 'on' : '') + '">' + t[1] + '</button>'; }).join('') + '</div>';
-    h += a.tab === 'posts' ? postsHTML() : a.tab === 'new' ? formHTML() : staffHTML();
+    h += a.tab === 'posts' ? (a.embed ? embedPostsHTML() : postsHTML()) : a.tab === 'new' ? (a.embed ? embedFormHTML() : formHTML()) : staffHTML();   // 2026-12-22：嵌入管理系統時用新版面（見下方 embed*），獨立網址照舊
     var s = UI.sheet(h + '</div>', !!a.embed);
     if (s.querySelector('#lock')) s.querySelector('#lock').onclick = function () { UI.store.del('atoken'); a.data = null; a.edit = null; a.draft = null; a.files = []; UI.closeSheet(); UI.toast('已登出設定'); };   // 登出清草稿：之後同仁端收到 MOVED 才會照常重載
     s.querySelectorAll('[data-at]').forEach(function (b) {
@@ -111,6 +111,88 @@ var Admin = (function () {
         '<button class="btn ghost small" data-ed="' + esc(p.id) + '">編輯</button></div></div>';
     }).join('');
     return h + '</div><div class="hint">公告不提供刪除，下架後依下架月份封存於歷史區，永久留存。</div>';
+  }
+  /* ---------- 嵌入管理系統：公告管理（2026-12-22 改外觀，只改畫面）----------
+   * 一則一列（標題、對象、上架日、已讀 N／M＋小進度條），點一列在右邊（手機＝全螢幕）開面板：已讀回條／簽名、還沒讀的人依單位列出，
+   * 下面才是編輯、置頂、下架（或重新上架）。每顆按鈕的 data-* 與動作（含確認視窗、送出的請求）都沿用上面 postsHTML 的那幾顆，只是搬進面板。 */
+  function unitText(p) { return L.isAllUnits(p.units) ? '全部' : p.units.map(function (u) { return L.UNIT_NAME[u]; }).join('、'); }
+  function embedPostsHTML() {
+    var names = { on: '上架中', plan: '排定', off: '已下架' }, posts = a.data.posts;
+    var cnt = function (k) { return posts.filter(function (p) { return p.status.state === k; }).length; };
+    var list = posts.filter(function (p) { return p.status.state === a.filter; });
+    list.sort(a.filter === 'off' ? function (x, y) { return L.sortHistory(x, y, a.data.today); } : L.sortBoard);
+    var sel = list.filter(function (p) { return p.id === a.expand; })[0] || null;
+    var q = a.data.quota;
+    var h = '<div class="bm" data-role="bm" data-panel="' + (sel ? 1 : 0) + '">' +
+      '<div class="bm-bar"><div class="bm-seg" role="group" aria-label="公告狀態">' + Object.keys(names).map(function (k) {
+        return '<button type="button" data-af="' + k + '" class="' + (a.filter === k ? 'on' : '') + '">' + names[k] + ' <span>' + cnt(k) + '</span></button>';
+      }).join('') + '</div></div>' +
+      '<div class="bm-main"><div class="bm-left"><div class="bm-card">';
+    if (!list.length) h += '<div class="bm-empty">' + ({ on: '目前沒有上架中的公告', plan: '沒有排定上架的公告', off: '還沒有下架的公告' })[a.filter] + '</div>';
+    else {
+      h += '<div class="bm-head" aria-hidden="true"><span>公告</span><span>對象</span><span>上架</span><span>已讀</span><span></span></div>';
+      h += list.map(function (p) {
+        var st = p.status, pct = p.targetCount ? Math.round(p.readCount / p.targetCount * 100) : 0;
+        var sub = st.state === 'off' ? '下架 ' + L.fmtMD(st.offDate) + '（封存於 ' + L.fmtYM(st.month) + '）'
+          : st.state === 'plan' ? '排定上架' + (p.expiresOn ? '・到期 ' + L.fmtMD(p.expiresOn) : '')
+          : (p.expiresOn ? '到期 ' + L.fmtMD(p.expiresOn) : '不自動下架');
+        if (p.files.length) sub += '・📎' + p.files.length;
+        return '<div class="bm-r' + (sel && sel.id === p.id ? ' is-sel' : '') + '" role="button" tabindex="0" data-role="bm-row" data-sel="' + esc(p.id) + '">' +
+          '<div class="bm-t"><b>' + (p.pinned ? '📌 ' : '') + esc(p.title) + '</b><small>' + esc(sub) + '</small></div>' +
+          '<div class="bm-u">' + esc(unitText(p)) + '</div><div class="bm-d">' + L.fmtMD(p.publishOn) + '</div>' +
+          '<div class="bm-p">' + (st.state !== 'plan' ? '<span class="bm-n">' + p.readCount + ' / ' + p.targetCount + '</span><span class="bm-prog' + (pct >= 100 ? ' full' : '') + '"><i style="width:' + pct + '%"></i></span>' : '<span class="bm-n">—</span>') + '</div>' +
+          '<span class="bm-dots" aria-hidden="true">⋯</span></div>';
+      }).join('');
+    }
+    h += '</div>' + (q ? '<div class="quota">雲端空間：已用 ' + (q.usage / 1073741824).toFixed(1) + ' GB／' + (q.limit / 1073741824).toFixed(0) + ' GB（與其他系統共用）</div>' : '') +
+      '<div class="hint">公告不提供刪除，下架後依下架月份封存於歷史區，永久留存。</div></div>' +
+      (sel ? embedPanelHTML(sel) : '') + '</div></div>';
+    return h;
+  }
+  function embedPanelHTML(p) {
+    var st = p.status, pct = p.targetCount ? Math.round(p.readCount / p.targetCount * 100) : 0, id = esc(p.id);
+    var meta = [unitText(p), L.fmtMD(p.publishOn) + ' 上架'];
+    if (p.pinned) meta.push('置頂');
+    meta.push(st.state === 'off' ? '下架 ' + L.fmtMD(st.offDate) : (p.expiresOn ? '到期 ' + L.fmtMD(p.expiresOn) : '不自動下架'));
+    var h = '<aside class="bm-panel" data-role="bm-panel" data-open="1" aria-label="公告明細">' +
+      '<button type="button" class="bm-back" data-xp>‹ 回公告列表</button>' +
+      '<div class="bm-ph"><div class="bm-pn">' + (p.pinned ? '📌 ' : '') + esc(p.title) + '</div><div class="bm-pm">' + esc(meta.join('・')) + '</div>' +
+      '<button type="button" class="bm-x" data-xp aria-label="關閉">✕</button></div>';
+    if (st.state === 'plan') h += '<div class="bm-sec"><div class="bm-hint">還沒上架，上架後才有已讀名單。</div></div>';
+    else {
+      h += '<div class="bm-sec"><div class="bm-sum">已讀 <b>' + p.readCount + ' / ' + p.targetCount + '</b> 人</div><span class="bm-prog bm-prog-lg' + (pct >= 100 ? ' full' : '') + '"><i style="width:' + pct + '%"></i></span></div>';
+      h += embedReceiptsHTML(p);
+    }
+    h += '<div class="bm-acts">' + '<button type="button" class="btn ghost small" data-ed="' + id + '">編輯</button>' +
+      (st.state === 'off' ? '<button type="button" class="btn ghost small" data-re="' + id + '">重新上架</button>'
+        : '<button type="button" class="btn ghost small" data-pin="' + id + '">' + (p.pinned ? '取消置頂' : '置頂') + '</button><span class="bm-sp"></span><button type="button" class="btn ghost small bm-danger" data-off="' + id + '">下架</button>') +
+      '</div></aside>';
+    return h;
+  }
+  // 依單位分組：每組一行「單位　N 人」，點開看名字（原生 details，不用額外程式）
+  function groupByUnit(rows) {
+    var order = L.STAFF_UNITS.map(function (u) { return u.id; }), by = {};
+    rows.forEach(function (r) { (by[r.unit] = by[r.unit] || []).push(r); });
+    return Object.keys(by).sort(function (x, y) { var i = order.indexOf(x), j = order.indexOf(y); return (i < 0 ? 99 : i) - (j < 0 ? 99 : j); }).map(function (u) { return [u, by[u]]; });
+  }
+  function embedReceiptsHTML(p) {
+    var rows = a.receipts[p.id];
+    if (!rows) return '<div class="bm-sec"><div class="loading" style="padding:14px 0">載入回條中</div></div>';
+    var pend = rows.filter(function (r) { return !r.read && r.active !== false && r.inTarget !== false; });
+    var done = rows.filter(function (r) { return r.read; });
+    var note = function (r) { return !r.active ? '（已刪除）' : r.inTarget === false ? '（已不在公告單位）' : ''; };
+    var grp = function (g, open) {
+      return '<details class="bm-g"' + (open ? ' open' : '') + '><summary><span>' + esc(L.STAFF_UNIT_NAME[g[0]] || g[0]) + '</span><b>' + g[1].length + ' 人</b></summary><div class="names">' +
+        g[1].map(function (r) {
+          return '<span class="' + (r.read ? '' : 'no') + '">' + (r.read ? '✓ ' : '') + esc(r.name) + '<small style="opacity:.6">' + note(r) + (r.read ? ' ' + esc(UI.fmtTime(r.at)) : '') + '</small>' +
+            (r.sig ? '<br><img src="' + esc(r.sig) + '" alt="簽名" style="height:40px;background:#fff;border-radius:4px;margin-top:3px">' : '') + '</span>';
+        }).join('') + '</div></details>';
+    };
+    var pg = groupByUnit(pend), dg = groupByUnit(done);
+    return '<div class="bm-sec"><div class="bm-st"><span>還沒讀 <b>' + pend.length + '</b> 人</span><button type="button" class="btn primary small" data-cp="' + esc(p.id) + '">📋 複製未簽名名單</button></div>' +
+      (pg.length ? pg.map(function (g) { return grp(g, pend.length <= 8); }).join('') : '<div class="bm-hint">' + (rows.length ? '全部都讀了 ✅' : '此單位沒有同仁') + '</div>') + '</div>' +
+      '<div class="bm-sec"><div class="bm-st"><span>已讀・已簽名 <b>' + done.length + '</b> 人</span></div>' +
+      (dg.length ? dg.map(function (g) { return grp(g, false); }).join('') : '<div class="bm-hint">還沒有人讀</div>') + '</div>';
   }
   function receiptsHTML(id) {
     var rows = a.receipts[id];
@@ -155,6 +237,47 @@ var Admin = (function () {
       '<button class="btn primary" id="fSave">' + (a.edit ? '儲存修改' : '上架公告') + '</button>' +
       (a.edit ? '<div style="height:8px"></div><button class="btn ghost" id="fCancel">取消編輯</button>' : '') + '</div>';
   }
+  /* ---------- 嵌入管理系統：新增／編輯公告（2026-12-22 改外觀，只改畫面）----------
+   * 左：標題、內容、附件；右：對象（可複選，同原本）、置頂、上架日、到期日。「上架公告」（編輯時「儲存修改」）在右上，手機固定在底部。
+   * 欄位 id、限制與錯誤提示都沿用 formHTML／bindForm；原生選檔鈕藏起來（同一個 input#fFile、同一個 onchange），改用「＋ 加檔案」的標籤。
+   * 沒有「要簽名」開關：要不要簽是依同仁單位算的（logic.js mustSign），公告本身沒有這個欄位。 */
+  function formSummary(d) {
+    var n = d.units.length;
+    return (d.publishOn ? L.fmtMD(d.publishOn) : '未填日期') + ' 上架・' + (n === 0 ? '還沒選對象' : n === 3 ? '發給全部' : '發給' + d.units.map(function (u) { return L.UNIT_NAME[u]; }).join('、'));
+  }
+  function embedFormHTML() {
+    if (!a.draft) startEdit(null);
+    var d = a.draft, all = d.units.length === 3;
+    return '<div class="bf" data-role="bf">' +
+      '<div class="bf-bar"><div class="bf-msg"><div class="bf-hint">' + (a.edit ? '修改後按「儲存修改」；不想改了按「取消編輯」。' : '寫好後按上架，選了未來的上架日會先排定。') + '</div>' +
+      '<div class="bf-sum" id="fSum"></div><div class="err" id="fErr"></div></div>' +
+      '<div class="bf-btns">' + (a.edit ? '<button type="button" class="btn ghost" id="fCancel">取消編輯</button>' : '') +
+      '<button type="button" class="btn primary" id="fSave">' + (a.edit ? '儲存修改' : '上架公告') + '</button></div></div>' +
+      '<div class="bf-cols"><div class="bf-card bf-main">' +
+      '<label class="f" for="fTitle">標題 *</label><input class="inp" id="fTitle" maxlength="60">' +
+      '<label class="f" for="fBody">內容</label><textarea class="inp" id="fBody" maxlength="' + L.BODY_MAX + '"></textarea>' +
+      '<label class="f">附件<small>Word／PDF／Excel，最多 ' + L.MAX_FILES + ' 個，單檔 20MB 以內</small></label>' +
+      '<div class="files" style="margin:4px 0">' + a.files.map(function (f, i) {
+        return '<div class="file">' + UI.ficon(f.type) + '<span class="fn">' + esc(f.name) + '</span><span class="fs">' + L.fmtSize(f.size) + '</span><button type="button" class="btn ghost small" data-rmf="' + i + '">移除</button></div>';
+      }).join('') + '</div>' +
+      (a.files.length < L.MAX_FILES ? '<div class="bf-addrow"><input type="file" id="fFile" class="bf-file" multiple accept=".pdf,.doc,.docx,.xls,.xlsx"><label class="bf-add" for="fFile">＋ 加檔案</label></div>' : '<div class="hint" style="margin:4px 0 0">已達 ' + L.MAX_FILES + ' 個附件上限</div>') +
+      (a.upMsg ? '<div class="upbar" id="upMsg"></div>' : '') + '</div>' +
+      '<div class="bf-card bf-side"><h4>發給誰、怎麼發</h4>' +
+      '<label class="f">對象 *<small>顯示給哪些單位，可複選</small></label><div class="chk"><label><input type="checkbox" id="uAll"' + (all ? ' checked' : '') + '> 全部</label>' +
+      L.UNITS.map(function (u) { return '<label><input type="checkbox" class="uOne" value="' + u.id + '"' + (d.units.indexOf(u.id) >= 0 ? ' checked' : '') + '> ' + u.name + '</label>'; }).join('') + '</div>' +
+      '<label class="bf-tg" for="fPin"><span><b>置頂</b><small>固定在公告列表最上面</small></span><input type="checkbox" id="fPin"' + (d.pinned ? ' checked' : '') + '></label>' +
+      '<div class="row dates"><div><label class="f" for="fPub">上架日 *</label><input class="inp" type="date" id="fPub"></div>' +
+      '<div><label class="f" for="fExp">到期日（自動下架）</label><input class="inp" type="date" id="fExp"></div></div>' +
+      '<div class="hint" style="margin:6px 0 0">到期日留空＝不自動下架，需手動下架。</div></div>' +
+      '</div></div>';
+  }
+  function bindFormSummary(s) {
+    var box = s.querySelector('[data-role="bf"]'), d = a.draft;
+    if (!box) return;
+    var upd = function () { var el = box.querySelector('#fSum'); if (el) el.textContent = formSummary(d); };
+    upd();
+    box.addEventListener('input', upd); box.addEventListener('change', upd);
+  }
   function bindForm(s) {
     var d = a.draft, q = function (id) { return s.querySelector('#' + id); };
     q('fTitle').value = d.title; q('fBody').value = d.body; q('fPub').value = d.publishOn; q('fExp').value = d.expiresOn;
@@ -171,6 +294,7 @@ var Admin = (function () {
     s.querySelectorAll('[data-rmf]').forEach(function (b) { b.onclick = function () { a.files.splice(+b.dataset.rmf, 1); render(); }; });
     if (q('fFile')) q('fFile').onchange = function (e) { upload(Array.prototype.slice.call(e.target.files)); };
     if (q('fCancel')) q('fCancel').onclick = function () { a.edit = null; a.draft = null; a.files = []; a.tab = 'posts'; render(); };
+    if (a.embed) bindFormSummary(s);
     q('fSave').onclick = function () {
       var post = Object.assign({ id: a.edit || undefined, files: a.files }, d);
       var bad = L.postProblem(post); if (bad) { q('fErr').textContent = bad; return; }
@@ -181,7 +305,9 @@ var Admin = (function () {
         var st = r.data.post.status.state;
         UI.toast(st === 'off' ? '已儲存（這則目前是下架狀態）' : a.edit ? '已儲存' : st === 'plan' ? '已排定，' + L.fmtMD(r.data.post.publishOn) + ' 上架' : '已上架');
         // 管理系統「新增公告」分頁：存完留在空白表單；其他（含從公告管理點編輯）回公告管理
-        a.edit = null; a.draft = null; a.files = []; a.tab = a.embed === 'new' ? 'new' : 'posts'; a.filter = st; a.dirty = true; load();
+        a.edit = null; a.draft = null; a.files = []; a.tab = a.embed === 'new' ? 'new' : 'posts'; a.filter = st; a.dirty = true;
+        if (a.embed) { a.expand = null; a.receipts = {}; }   // 嵌入的公告管理：改了對象名單可能變，面板收起來、下次點開重抓
+        load();
       });
     };
   }
@@ -286,7 +412,10 @@ var Admin = (function () {
       done();
       if (!r.ok) { if (r.code !== 'AUTH') UI.toast(r.message); return; }
       if (okMsg) UI.toast(okMsg);
-      a.dirty = true; a.receipts = {}; load(true);
+      a.dirty = true;
+      if (!a.embed) a.receipts = {};
+      else if (action === 'setPublished') a.expand = null;   // 嵌入的面板：上下架後這則離開目前分類，面板一起收；置頂不影響名單，不用重抓
+      load(true);
     });
   }
   function codeAct(btn, action, st) {
@@ -312,6 +441,19 @@ var Admin = (function () {
         if (a.expand && !a.receipts[id]) API.admin('receipts', { postId: id }).then(function (r) { if (r.ok) { a.receipts[id] = r.data.rows; var t = UI.$('sheet').scrollTop; render(); UI.$('sheet').scrollTop = t; } });
       };
     });
+    // 嵌入的公告管理（2026-12-22）：點一列開右邊面板，看名單用的還是同一個 receipts 請求；✕／回列表只關面板
+    var keepY = function (fn) { var de = document.documentElement, y = de.scrollTop; fn(); de.scrollTop = y; };
+    s.querySelectorAll('[data-sel]').forEach(function (b) {
+      var open = function () {
+        var id = b.dataset.sel, p = find(id);
+        if (a.expand === id) return;
+        keepY(function () { a.expand = id; render(); });
+        if (p && p.status.state !== 'plan' && !a.receipts[id]) API.admin('receipts', { postId: id }).then(function (r) { if (r.ok) { a.receipts[id] = r.data.rows; if (a.expand === id) keepY(render); } });
+      };
+      b.onclick = open;
+      b.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } };
+    });
+    s.querySelectorAll('[data-xp]').forEach(function (b) { b.onclick = function () { keepY(function () { a.expand = null; render(); }); }; });
     s.querySelectorAll('[data-off]').forEach(function (b) { var p = find(b.dataset.off); b.onclick = function () { act(b, 'setPublished', { postId: p.id, on: false }, '已下架並封存', '確定下架「' + p.title + '」？\n下架後會封存到 ' + L.fmtYM(a.data.today.slice(0, 7)) + ' 的歷史區。'); }; });
     s.querySelectorAll('[data-re]').forEach(function (b) {
       var p = find(b.dataset.re);
