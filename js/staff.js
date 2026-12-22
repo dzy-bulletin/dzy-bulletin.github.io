@@ -93,7 +93,7 @@ var Staff = (function () {
         if (old && old.id !== d.me.id) clearMe();
         saveLogin(d);
         // 瀏覽器擋第三方儲存時（例如 Chrome 封鎖第三方 Cookie）寫入會被吞掉：看起來登入了、下一個動作卻被登出（審查 #42-4）
-        if (UI.store.get('token') !== d.token) return fallback('這個瀏覽器擋住了框框裡的登入資料，請按上方「在新分頁開啟」');
+        if (UI.store.get('token') !== d.token) return fallback('這個瀏覽器擋住了框框裡的登入資料，請改用一般瀏覽器（Chrome／Safari）開管理系統');
         v.unit = L.homeTab(d.me.unit); v.tab = embedTab; v.board = v.hist = null;
         UI.toast('你好，' + d.me.name);
         if (d.board) { v.board = d.board; cacheBoard(d.board); renderMe(); render(); } else if (v.tab !== 'hist') loadBoard();
