@@ -32,7 +32,7 @@ var DZYB_MOCK = (function () {
     var staff = d.staff.map(function (x) {
       var salt = x.pin ? 'e2e-' + x.id : '';
       return { id: x.id, name: x.name, unit: x.unit, salt: salt, pinHash: x.pin ? auth.hashPin(salt, x.pin) : '',
-        pinVer: 1, fail: x.fail || 0, active: true, createdAt: '2026-01-01T00:00:00.000Z', deletedAt: '', src: x.src || '', store: x.store || '',
+        pinVer: 1, fail: x.fail || 0, lockUntil: x.lockUntil || 0, active: true, createdAt: '2026-01-01T00:00:00.000Z', deletedAt: '', src: x.src || '', store: x.store || '',
         lineHash: x.lineUid ? auth.lineHash(x.lineUid) : '',   // 帶入資料的 lineUid＝模擬打卡系統已綁定的 LINE userId
         act: x.code ? actFor(x.code) : '' };                  // 帶入資料的 code＝主管已產生、還沒用的啟用碼（明碼，這裡雜湊）
     }).map(function (s, i) { if (d.staff[i].seeAll === true) s.seeAll = true; return s; });   // 總監級以上（2026-10-25）

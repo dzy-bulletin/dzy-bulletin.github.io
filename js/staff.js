@@ -2,7 +2,7 @@
 'use strict';
 var Staff = (function () {
   var L = DZYB, $ = UI.$, esc = UI.esc;
-  var FORGOT = '請主管到「設定 → 同仁名單」按「重設密碼」，主管會拿到一組啟用碼給你，用它設定新密碼。';
+  var FORGOT = '佈告欄沒有自己重設密碼的功能。請從 LINE「鼎兆元打卡」選單點「佈告欄」，或從管理系統進入，這兩個入口不用密碼就能看公告、簽回條；兩個都進不去的話，請告訴主管，由總部協助。';
   var FIRST = '有用 LINE 打卡的人：從 LINE「鼎兆元打卡」選單點「佈告欄」就能直接進來，不用密碼。<br>沒有用 LINE 打卡的人：請主管到「設定 → 同仁名單」幫你產生啟用碼，輸入啟用碼後設定自己的密碼。';
   var v = { tab: 'board', unit: null, month: null, board: null, hist: null, loading: false, refreshing: false, error: null };
   // 管理系統要停在哪個分頁（公告／歷史區）：嵌入時由上層的 dzy-bulletin-nav 訊息決定，登入完成後照這個顯示
@@ -238,10 +238,12 @@ var Staff = (function () {
   // 設密碼要證明是本人：從 LINE「鼎兆元打卡」選單進來（不用碼），或輸入主管給的一次性啟用碼
   function pinForm(p, back) {
     var first = p.hasPin === false;
-    var title = p.locked ? '已鎖定' : first ? '第一次使用' : '輸入密碼';
+    var title = first ? '第一次使用' : '輸入密碼';
     var body;
-    if (p.locked) body = '<div class="content" style="margin-top:0">密碼錯誤太多次，已鎖定。' + FORGOT + '</div><button class="btn ghost" id="pfBack2">我知道了</button>';
-    else if (!first) body = '<div class="hint" style="margin:0 0 10px" id="pfWho"></div>' + pinInput('pv', '請輸入 4 位數密碼') +
+    // 2026-12-24：密碼連錯太多次改成「等待」不鎖死——名單上標 🔒 的人只是現在正在等，畫面照樣給輸入框（等完就能進）；
+    // 真正要等多久由後端回應（WAIT）說，名單可能是幾分鐘前的資料，不在這裡擋死
+    var waitNote = p.locked ? '<div class="content" style="margin:0 0 10px;color:var(--warn,#b45309)" id="pfWait">這位同仁剛剛密碼輸錯太多次，現在要等一段時間（最長 24 小時）；也可以從 LINE「鼎兆元打卡」選單或管理系統進入，不用等。</div>' : '';
+    if (!first) body = '<div class="hint" style="margin:0 0 10px" id="pfWho"></div>' + waitNote + pinInput('pv', '請輸入 4 位數密碼') +
       '<div class="err" id="pfErr"></div><div style="height:12px"></div><button class="btn primary" id="pfGo">進入</button>' +
       '<div style="height:10px"></div><button class="btn ghost" id="pfForgot">忘記密碼？</button>' +
       '<div style="height:8px"></div><button class="btn ghost" id="pfFirst">第一次使用／主管給了啟用碼</button>';
@@ -252,7 +254,6 @@ var Staff = (function () {
       '<div style="height:10px"></div><button class="btn ghost" id="pfHave">我已經有密碼</button>';
     var s = UI.sheet('<div class="bar"><b>' + title + '</b><button id="pfBack">返回</button></div><div class="body">' + body + '</div>', true);
     s.querySelector('#pfBack').onclick = back;
-    if (p.locked) { s.querySelector('#pfBack2').onclick = back; return; }
     s.querySelector('#pfWho').textContent = p.name + '（' + L.STAFF_UNIT_NAME[p.unit] + '）';
     var err = s.querySelector('#pfErr'), go = s.querySelector('#pfGo');
     if (!first) {
@@ -267,7 +268,7 @@ var Staff = (function () {
         API.call('login', { staffId: p.id, pin: s.querySelector('#pv').value }).then(function (r) {
           done();
           if (r.ok) return enter(r.data);
-          if (r.code === 'LOCKED') { p.locked = true; patchRoster(p.id, { locked: true }); return pinForm(p, back); }
+          if (r.code === 'WAIT' || r.code === 'LOCKED') { p.locked = true; patchRoster(p.id, { locked: true }); err.textContent = r.message; s.querySelector('#pv').value = ''; return; }   // LOCKED＝舊後端（還沒換成等待規則）的回應，同樣只顯示訊息
           if (r.code === 'NO_PIN' || (r.code === 'BAD_REQ' && /尚未設定密碼/.test(r.message))) { p.hasPin = false; return pinForm(p, back); }   // BAD_REQ：0.7.5 以前的後端
           err.textContent = r.message; s.querySelector('#pv').value = '';
         });

@@ -120,10 +120,10 @@ async def main(base, brk):
             await q('#pv').fill('1111'); await q('#pfGo').click(); await wait(300)
         check('A14 輸錯顯示剩餘次數', '還可以試 1 次' in await txt('#pfErr'))
         await q('#pv').fill('1111'); await q('#pfGo').click(); await wait(300)
-        check('A15 連錯 3 次鎖定並顯示忘記密碼說明', '已鎖定' in await txt('.sheet') and '重設密碼' in await txt('.sheet'))
-        await q('#pfBack2').click(); await wait()
+        check('A15 連錯 3 次進入等待（不鎖死）並顯示請等幾分鐘', '等' in await txt('#pfErr') and ('分鐘' in await txt('#pfErr') or '小時' in await txt('#pfErr')) and await count('#pv') == 1, await txt('#pfErr'))   # 2026-12-24 起
+        await q('#pfBack').click(); await wait()
         lockname = await pg.locator('[data-pick="S-013"]').inner_text()
-        check('A16 名單標出鎖定', '🔒' in lockname, lockname)
+        check('A16 名單標出等待中', '🔒' in lockname, lockname)
 
         await login('S-017', grp='hq')
         check('A17 總部墨竹亭只看墨竹亭（分頁列隱藏、有墨竹亭公告、沒有小辛辣／央廚）', await seg_hidden() and 'P-20260915-001' in await cards() and not ({'P-20260920-001', 'P-20260927-001'} & set(await cards())), await cards())
@@ -219,7 +219,7 @@ async def main(base, brk):
         await q('#chgMe').click(); await pg.wait_for_selector('[data-pu]'); await wait(600)
         await q('[data-pu="mala"]').click(); await wait(200)
         await q('[data-pick="S-013"]').click(); await wait(400)
-        check('B19 被鎖過的人重設後，同一支手機點名字不卡已鎖定', '已鎖定' not in await txt('.sheet .bar'), await txt('.sheet .bar'))
+        check('B19 輸錯過的人重設後，同一支手機點名字不再有等待提示', await count('#pfWait') == 0, await txt('.sheet .bar'))
         await q('#pfBack').click(); await wait(300)
         nm = await pg.locator('[data-pick="S-013"]').inner_text()
         await q('[data-pick="S-013"]').click(); await wait(300)

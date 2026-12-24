@@ -63,8 +63,10 @@ let res = A.staffLogin(r, '0000'); eq('bad 1', [res.code, res.left, res.fail], [
 res = A.staffLogin(r, '0001'); eq('bad 2', [res.code, res.left], ['BAD_PIN', 1]); r.fail = res.fail;
 res = A.staffLogin(r, '2580'); eq('good resets', [res.ok, res.fail], [true, 0]); r.fail = res.fail;
 res = A.staffLogin(r, '1'); r.fail = res.fail; res = A.staffLogin(r, '2'); r.fail = res.fail;
-res = A.staffLogin(r, '3'); eq('bad 3 locks', [res.code, res.fail], ['LOCKED', 3]); r.fail = res.fail;
-res = A.staffLogin(r, '2580'); eq('locked even with right pin', [res.ok, res.code], [false, 'LOCKED']);
+const T0 = 1e12;
+res = A.staffLogin(r, '3', T0); eq('bad 3 → 等待 1 分鐘（不鎖死）', [res.code, res.fail, res.lockUntil], ['WAIT', 3, T0 + 60e3]); r.fail = res.fail; r.lockUntil = res.lockUntil;
+res = A.staffLogin(r, '2580', T0 + 1000); eq('等待中連正確密碼也不放行、不累計、不延長', [res.ok, res.code, res.fail, res.lockUntil], [false, 'WAIT', 3, T0 + 60e3]);
+res = A.staffLogin(r, '2580', T0 + 60e3 + 1); eq('等完輸入正確密碼可登入並歸零', [res.ok, res.fail, res.lockUntil], [true, 0, 0]);
 res = A.staffLogin(Object.assign({}, row, { pinHash: '' }), '2580'); eq('no pin never ok', res.ok, false);
 
 // 管理通行碼連錯 5 次鎖 15 分鐘

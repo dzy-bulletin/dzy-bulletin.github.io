@@ -30,7 +30,17 @@ var DZYB = (function () {
 
   var MAX_FILES = 5;
   var MAX_BYTES = 20 * 1024 * 1024;
-  var STAFF_MAX_FAIL = 3;           // C14
+  var STAFF_MAX_FAIL = 3;           // C14：同一人連續輸錯幾次後開始「等待」（前 3 次不等；2026-12-24 起不再鎖死，見 staffWaitMs）
+  // 同仁密碼登入的等待規則（2026-12-24，取代「連錯 3 次鎖到主管重設」）：第 3 次錯起等 STAFF_WAIT_BASE_MS，之後每多錯一次加倍，上限 STAFF_WAIT_MAX_MS。
+  // 上限定 24 小時（第 1 輪是 15 分鐘，審查發現每個帳號每天可被猜約 96 次、等於擋不住）：單一帳號 30 天內最多能試 42 次（第 3 次錯後依序等 1、2、4…分鐘，錯第 14 次起每次等 24 小時）。一般人輸錯 3、4、5 次仍只等 1、2、4 分鐘
+  // 等待中一律不比對密碼（連正確的也不放行，不累計、不延長）；等完輸入正確密碼即可登入並歸零。數字只在這裡改
+  var STAFF_WAIT_BASE_MS = 60 * 1000;
+  var STAFF_WAIT_MAX_MS = 24 * 60 * 60 * 1000;
+  // 打卡同步自動停用離職者（預設關，由伺服器開關 CLOCK_AUTO_OFFBOARD 決定）的煞車：一次要停用的人數超過 min(OFFBOARD_MAX_COUNT, 在職人數 × OFFBOARD_MAX_RATIO) 就一個都不停用
+  var OFFBOARD_MAX_COUNT = 5;
+  var OFFBOARD_MAX_RATIO = 0.2;
+  // 公告上架後「同一份內容」短時間內再上架一次視為重複（兩個分頁各按一次、重新整理後再按）；視窗過了、或明確確認（confirmDup）就放行
+  var DUP_POST_WINDOW_MS = 10 * 60 * 1000;
   // 啟用碼（2026-10-14）：第一次設密碼／重設後要主管給的一次性 6 位數碼（或從打卡綁定的 LINE 進來）；7 天失效、輸錯 3 次作廢
   var CODE_TTL_MS = 7 * 24 * 3600e3;
   var CODE_MAX_FAIL = 3;
@@ -108,6 +118,95 @@ var DZYB = (function () {
     if (c.length <= 1) return c.join('');
     if (c.length === 2) return c[0] + 'O';
     return c[0] + new Array(c.length - 1).join('O') + c[c.length - 1];
+  }
+
+  // 密碼連錯 fail 次（已含這一次）之後要等多久（毫秒）：fail 未達門檻＝0；第 STAFF_MAX_FAIL 次＝BASE，之後每次加倍，封頂 MAX
+  function staffWaitMs(fail) {
+    var n = Number(fail) || 0;
+    if (n < STAFF_MAX_FAIL) return 0;
+    return Math.min(STAFF_WAIT_MAX_MS, STAFF_WAIT_BASE_MS * Math.pow(2, Math.min(n - STAFF_MAX_FAIL, 30)));
+  }
+
+  // 選名字名單的顯示名：一般都是 maskName；只有「同單位、同門市、遮罩後一模一樣」的人才多露資訊（其他人完全不變）。
+  // list＝[{id, name, unit, store, dzy?}]（只放在職者）；回傳 { id: 顯示名 }。多露的順序：
+  //   ①名字 3 字以上：多露前面的字、把最後一字也遮起來（例「測甲丙」「測乙丙」→「測甲O」「測乙O」），從露 2 字起試，剛好分得開就停；永遠不顯示完整姓名
+  //   ②還是同一個樣子（2 字名、兩人名字完全相同、或不同組的變形剛好撞到）：後面加「 #員編末兩碼」（同一組每人都有、而且不重複才用），否則加「 (1)」「 (2)」（依編號排序）。不顯示員編全碼
+  function maskNames(list) {
+    var out = {}, scopes = {}, scopeOrder = [];
+    (list || []).forEach(function (s) {
+      var k = String(s.unit || '') + '|' + String(s.store || '');
+      out[s.id] = maskName(s.name);
+      if (!scopes[k]) { scopes[k] = []; scopeOrder.push(k); }
+      scopes[k].push(s);
+    });
+    var distinctN = function (arr) { var o = {}; arr.forEach(function (x) { o[x] = 1; }); return Object.keys(o).length; };
+    scopeOrder.forEach(function (k) {
+      var members = scopes[k], groups = {}, gOrder = [];
+      members.forEach(function (s) { var m = out[s.id]; if (!groups[m]) { groups[m] = []; gOrder.push(m); } groups[m].push(s); });
+      // 第一步：遮罩一樣的人，多露前面的字
+      gOrder.forEach(function (m) {
+        var g = groups[m]; if (g.length < 2) return;
+        var chars = g.map(function (s) { return Array.from(String(s.name || '').trim()); }), n = chars[0].length;
+        if (n < 3) return;
+        var variantOf = function (keep) { return chars.map(function (c) { return c.slice(0, keep).join('') + new Array(n - keep + 1).join('O'); }); };
+        var best = distinctN(variantOf(n - 1));
+        for (var keep = 2; keep <= n - 1; keep++) { var v = variantOf(keep); if (distinctN(v) === best) { g.forEach(function (s, i) { out[s.id] = v[i]; }); break; } }
+      });
+      // 第二步：現在還是長得一樣的（含不同組的變形剛好撞到）→ 加尾碼
+      var shown = {}, sOrder = [];
+      members.forEach(function (s) { var d = out[s.id]; if (!shown[d]) { shown[d] = []; sOrder.push(d); } shown[d].push(s); });
+      sOrder.forEach(function (d) {
+        var g = shown[d]; if (g.length < 2) return;
+        var tails = g.map(function (s) { var m = /(\d{2})$/.exec(String(s.dzy || '')); return m ? m[1] : ''; });
+        var useTail = tails.every(function (t) { return t; }) && distinctN(tails) === tails.length;
+        var ids = g.map(function (s) { return String(s.id); }).sort();
+        g.forEach(function (s, i) { out[s.id] = d + (useTail ? ' #' + tails[i] : ' (' + (ids.indexOf(String(s.id)) + 1) + ')'); });
+      });
+    });
+    return out;
+  }
+
+  // 公告「內容」指紋：只含讀的人看得到的東西（標題、內文、附件編號）。上架後這個指紋變了＝簽名後內容有修改
+  function postContentKey(p) {
+    return JSON.stringify([String((p && p.title) || '').trim(), String((p && p.body) || ''), ((p && p.files) || []).map(function (f) { return f && f.id; })]);
+  }
+
+  // 打卡同步自動停用離職者的計畫（只算、不寫）。staff＝目前整份同仁名單；got＝打卡名單 { rows, sources, errors }。
+  // 回傳 { ids:[要停用的同仁編號], candidates:[打卡已離職的在職同仁編號], blocked:'' 或原因, limit, active, notes:[] }。
+  // blocked 有值＝這一輪一個都不停用：來源讀不到或缺欄（訊息帶出打卡端回報的原文）／格式不符／有來源回空名單或在職人數 0／整份空／一次人數超過上限（min(OFFBOARD_MAX_COUNT, 在職 × OFFBOARD_MAX_RATIO)）
+  function offboardPlan(staff, got) {
+    var list = staff || [], active = list.filter(function (s) { return s && s.active; });
+    var res = { ids: [], candidates: [], blocked: '', limit: Math.floor(Math.min(OFFBOARD_MAX_COUNT, active.length * OFFBOARD_MAX_RATIO)), active: active.length, notes: [] };
+    var rows = got && Array.isArray(got.rows) ? got.rows : null, srcs = got && Array.isArray(got.sources) ? got.sources : null;
+    if (!rows || !srcs) { res.blocked = '打卡名單格式不符，這次不停用任何人'; return res; }
+    if (!rows.length || !srcs.length) { res.blocked = '打卡名單是空的，這次不停用任何人'; return res; }
+    if (Array.isArray(got.errors) && got.errors.length) {
+      // 來源回報的每一項（打卡端已寫成「<店名>：名冊沒有 line_user_id 欄…」或「<店名>：讀取失敗…」）原文帶出來，不再一律說成「讀取失敗」。LINE 欄缺也算（行為不變：整批不停用）
+      res.blocked = '有打卡來源回報問題（' + got.errors.length + ' 項），這次不停用任何人：' + got.errors.slice(0, 5).map(function (e) { return String(e); }).join('；') + (got.errors.length > 5 ? '…（還有 ' + (got.errors.length - 5) + ' 項）' : '');
+      return res;
+    }
+    var per = {}, live = {}, liveNames = {};
+    rows.forEach(function (r) {
+      if (!r) return;
+      per[r.src] = (per[r.src] || 0) + 1;
+      if (r.active || r.hold || r.dupOf) live[r.src + ':' + r.empId] = 1;
+      if (r.active) liveNames[String(r.unit) + '|' + String(r.name || '').trim()] = 1;
+    });
+    var empty = srcs.filter(function (c) { return !per[c]; });
+    if (empty.length) { res.blocked = '打卡來源 ' + empty.join('、') + ' 回空名單，這次不停用任何人'; return res; }
+    // 任一來源「在職人數 0」（整份名冊都標離職／離職欄被誤填）當成來源異常：整批不停用。上限是算全體、不是分店算，小店整店變不在職時不加這條會被一次全停
+    var act = {}; rows.forEach(function (r) { if (r && r.active) act[r.src] = (act[r.src] || 0) + 1; });
+    var zero = srcs.filter(function (c) { return !act[c]; });
+    if (zero.length) { res.blocked = '打卡來源 ' + zero.join('、') + ' 的在職人數是 0（可能是名單異常），這次不停用任何人'; return res; }
+    active.forEach(function (s) {
+      if (!s.src || live[s.src] || srcs.indexOf(String(s.src).split(':')[0]) < 0) return;
+      res.candidates.push(s.id);
+      // 同一人換了打卡編號（舊編號離職、新編號在職、同單位同名）：不停用，免得多出一個新帳號、舊的簽名接不上
+      if (liveNames[String(s.unit) + '|' + String(s.name || '').trim()]) { res.notes.push(s.id + ' 的打卡編號已離職，但打卡名單有同單位同名的在職者（可能換了編號），不自動停用'); return; }
+      res.ids.push(s.id);
+    });
+    if (res.ids.length > res.limit) { res.blocked = '一次要停用 ' + res.ids.length + ' 人，超過上限 ' + res.limit + ' 人（在職 ' + res.active + ' 人的 ' + Math.round(OFFBOARD_MAX_RATIO * 100) + '%，且最多 ' + OFFBOARD_MAX_COUNT + ' 人），這次不停用任何人'; res.ids = []; }
+    return res;
   }
 
   // C9：回傳 null（可用）、'BAD_REQ'（格式錯）、'WEAK_PIN'（太好猜）
@@ -270,6 +369,9 @@ var DZYB = (function () {
     STAFF_MAX_FAIL: STAFF_MAX_FAIL, CODE_TTL_MS: CODE_TTL_MS, CODE_MAX_FAIL: CODE_MAX_FAIL, ADMIN_MAX_FAIL: ADMIN_MAX_FAIL, ADMIN_LOCK_MS: ADMIN_LOCK_MS,
     today: today, isDate: isDate, addDays: addDays, normUnits: normUnits, isAllUnits: isAllUnits,
     status: status, sortBoard: sortBoard, sortHistory: sortHistory,
+    STAFF_WAIT_BASE_MS: STAFF_WAIT_BASE_MS, STAFF_WAIT_MAX_MS: STAFF_WAIT_MAX_MS, staffWaitMs: staffWaitMs,
+    OFFBOARD_MAX_COUNT: OFFBOARD_MAX_COUNT, OFFBOARD_MAX_RATIO: OFFBOARD_MAX_RATIO, DUP_POST_WINDOW_MS: DUP_POST_WINDOW_MS,
+    maskNames: maskNames, postContentKey: postContentKey, offboardPlan: offboardPlan,
     maskName: maskName, pinProblem: pinProblem, LINE_HASH_PREFIX: LINE_HASH_PREFIX, lineHashUpdates: lineHashUpdates, resolveClockRows: resolveClockRows,
     fileExt: fileExt, fileType: fileType, fileMime: fileMime, checkFiles: checkFiles, postProblem: postProblem,
     fmtMD: fmtMD, fmtYM: fmtYM, fmtSize: fmtSize, unsignedText: unsignedText

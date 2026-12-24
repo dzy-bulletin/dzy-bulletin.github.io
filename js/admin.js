@@ -181,10 +181,11 @@ var Admin = (function () {
     var pend = rows.filter(function (r) { return !r.read && r.active !== false && r.inTarget !== false; });
     var done = rows.filter(function (r) { return r.read; });
     var note = function (r) { return !r.active ? '（已刪除）' : r.inTarget === false ? '（已不在公告單位）' : ''; };
+    var edited = function (r) { return r.editedAfter ? ' <span class="edmark" style="color:#b45309;font-weight:600">⚠ 簽名後內容有修改</span>' : ''; };   // 簽名時間早於公告最後一次內容修改（2026-12-24）
     var grp = function (g, open) {
       return '<details class="bm-g"' + (open ? ' open' : '') + '><summary><span>' + esc(L.STAFF_UNIT_NAME[g[0]] || g[0]) + '</span><b>' + g[1].length + ' 人</b></summary><div class="names">' +
         g[1].map(function (r) {
-          return '<span class="' + (r.read ? '' : 'no') + '">' + (r.read ? '✓ ' : '') + esc(r.name) + '<small style="opacity:.6">' + note(r) + (r.read ? ' ' + esc(UI.fmtTime(r.at)) : '') + '</small>' +
+          return '<span class="' + (r.read ? '' : 'no') + '">' + (r.read ? '✓ ' : '') + esc(r.name) + '<small style="opacity:.6">' + note(r) + (r.read ? ' ' + esc(UI.fmtTime(r.at)) : '') + '</small>' + edited(r) +
             (r.sig ? '<br><img src="' + esc(r.sig) + '" alt="簽名" style="height:40px;background:#fff;border-radius:4px;margin-top:3px">' : '') + '</span>';
         }).join('') + '</div></details>';
     };
@@ -203,6 +204,7 @@ var Admin = (function () {
       '<div class="names">' + (sorted.map(function (r) {
       return '<span class="' + (r.read ? '' : 'no') + '">' + (r.read ? '✓' : '✗') + ' ' + esc(r.name) + '<small style="opacity:.6"> ' + (L.STAFF_UNIT_NAME[r.unit] || '') +
         (!r.active ? '（已刪除）' : r.inTarget === false ? '（已不在公告單位）' : '') + (r.read ? ' ' + esc(UI.fmtTime(r.at)) : '') + '</small>' +
+        (r.editedAfter ? ' <span class="edmark" style="color:#b45309;font-weight:600">⚠ 簽名後內容有修改</span>' : '') +
         (r.sig ? '<br><img src="' + esc(r.sig) + '" style="height:40px;background:#fff;border-radius:4px;margin-top:3px">' : '') + '</span>';
     }).join('') || '<span>此單位沒有同仁</span>') + '</div>';
   }
@@ -299,7 +301,12 @@ var Admin = (function () {
       var post = Object.assign({ id: a.edit || undefined, files: a.files }, d);
       var bad = L.postProblem(post); if (bad) { q('fErr').textContent = bad; return; }
       var done = UI.busy(q('fSave'), '儲存中…');
-      API.admin('savePost', { post: post, reqId: a.reqId }).then(function (r) {
+      var send = function (confirmDup) {
+      API.admin('savePost', { post: post, reqId: a.reqId, confirmDup: confirmDup || undefined }).then(function (r) {
+        // 後端擋下重複上架（2026-12-24）：剛剛已經上架過一模一樣的公告。確認真的要再上一則才用 confirmDup 重送
+        if (!r.ok && r.code === 'DUPLICATE' && !confirmDup) {
+          if (confirm(r.message + '\n\n要再上一則一模一樣的公告嗎？（按「取消」就不會重複上架）')) return send(true);
+        }
         done();
         if (!r.ok) { if (r.code !== 'AUTH') q('fErr').textContent = r.message; return; }
         var st = r.data.post.status.state;
@@ -309,6 +316,8 @@ var Admin = (function () {
         if (a.embed) { a.expand = null; a.receipts = {}; }   // 嵌入的公告管理：改了對象名單可能變，面板收起來、下次點開重抓
         load();
       });
+      };
+      send(false);
     };
   }
   function readB64(file) {
@@ -350,6 +359,8 @@ var Admin = (function () {
         (sy.adopted ? '<br>已對應既有名單 ' + sy.adopted + ' 人' : '') +
         (sy.relinked && sy.relinked.length ? '<br>打卡同步來的那筆已刪除，改接到手動新增的同名同仁（之後可用打卡綁定的 LINE 自動登入）：' + sy.relinked.map(esc).join('、') + '<br>　如果其實是不同人：先刪掉這位，只手動加回舊同仁（用他原本的單位）並按一次同步，之後再新增這位新同仁' : '') +
         (sy.moved && sy.moved.length ? '<br>依主店判定調整：' + sy.moved.map(esc).join('、') : '') +
+        (sy.autoOffboard ? '<br>自動停用打卡已離職者：' + (sy.removed && sy.removed.length ? '已停用 ' + sy.removed.length + ' 人（簽名紀錄都保留）' : '這次沒有人需要停用') + (sy.reactivated && sy.reactivated.length ? '；回任恢復 ' + sy.reactivated.length + ' 人' : '') : '') +
+        (sy.offboardBlocked ? '<br>🛑 自動停用沒有執行：' + esc(sy.offboardBlocked) + '（請確認打卡名單後再同步）' : '') +
         (sy.left.length ? '<br>⚠️ 打卡系統已離職、但仍在佈告欄名單（請自行決定是否刪除）：' + sy.left.map(function (x) { return esc(x.name) + '（' + L.STAFF_UNIT_NAME[x.unit] + '）'; }).join('、') : '') +
         (sy.errors.length ? '<br>❌ ' + sy.errors.map(esc).join('<br>❌ ') : '') + '</div>';
     }
@@ -369,7 +380,7 @@ var Admin = (function () {
           var stSel = L.STORES[s.unit] ? '<select class="inp stSel" data-st="' + esc(s.id) + '" style="width:auto;padding:4px 6px">' + (L.STORES[s.unit].indexOf(s.store) < 0 ? '<option value="" disabled selected>未分店</option>' : '') +
             L.STORES[s.unit].map(function (x) { return '<option' + (x === s.store ? ' selected' : '') + '>' + x + '</option>'; }).join('') + '</select>' : '';
           return '<div class="arow" style="display:flex;align-items:center;gap:8px;padding:8px 0;flex-wrap:wrap"><span style="flex:1">' + esc(s.name) + ' <small style="color:var(--sub)">' +
-            (s.locked ? '<span class="lockmark">🔒 已鎖定</span>' : s.hasPin ? '已設密碼' : s.codeExp ? '啟用碼 ' + L.fmtMD(L.today(new Date(s.codeExp))) + ' 前有效' : '未設密碼') + '</small></span>' +
+            (s.locked ? '<span class="lockmark">🔒 密碼輸錯太多次，等待中</span>' : s.hasPin ? '已設密碼' : s.codeExp ? '啟用碼 ' + L.fmtMD(L.today(new Date(s.codeExp))) + ' 前有效' : '未設密碼') + '</small></span>' +
             stSel + (s.hasPin ? '<button class="btn ghost small" data-rp="' + esc(s.id) + '">重設密碼</button>' :
               '<button class="btn ghost small" data-ic="' + esc(s.id) + '">' + (s.codeExp ? '重新產生啟用碼' : '產生啟用碼') + '</button>') +
             '<button class="btn ghost small" data-del="' + esc(s.id) + '">刪除</button></div>';

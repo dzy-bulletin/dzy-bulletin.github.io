@@ -16,6 +16,8 @@ function makeService_(L, store, files, auth, clock, clockSrc, lineVerify, opts) 
   // opts.staffSource（選用）：'clock'（預設，今天行為）｜'dzy'（同仁名單改讀管理系統：沒有打卡同步，由 Mac mini 的 server/staff-dzy.js 同步）
   var staffSource = opts && opts.staffSource === 'dzy' ? 'dzy' : 'clock';
   var dzyRedeem = opts && opts.dzyRedeem ? opts.dzyRedeem : null;
+  // clockOffboard：只有明確傳 true 才開「打卡同步時自動停用打卡已離職者」（2026-12-24；預設關＝行為與舊版相同；GAS 端永遠不傳）
+  var offboardOn = !!(opts && opts.clockOffboard === true);
   var passcodeOn = !!(opts && opts.adminPasscode === true);                       // 只有明確傳 true 才開；預設停用
   var PASSCODE_OFF_MSG = '通行碼登入已停用，請從管理系統進入';
   var ADMIN_TOKEN_MS = 7 * 24 * 3600e3;
@@ -67,8 +69,11 @@ function makeService_(L, store, files, auth, clock, clockSrc, lineVerify, opts) 
     s.act = exp + '.' + salt + '.' + auth.hashPin(salt, code) + '.0';
     return { code: code, exp: new Date(exp).toISOString() };
   }
+  // 「等待中」＝密碼連錯太多次、現在還在等（2026-12-24 起取代「鎖死」；等完就不是了）。舊規則鎖住的帳號（沒有 lockUntil）不算
+  function isWaiting(s) { return (Number(s.lockUntil) || 0) > clock.nowMs(); }
+  function waitText(ms) { var m = Math.max(1, Math.ceil(ms / 60000)); if (m < 60) return m + ' 分鐘'; var h = Math.floor(m / 60), r = m % 60; return h + ' 小時' + (r ? ' ' + r + ' 分鐘' : ''); }   // 上限 24 小時（STAFF_WAIT_MAX_MS），超過 1 小時改用「X 小時 Y 分鐘」
   function adminRow(s) {
-    return { id: s.id, name: s.name, unit: s.unit, store: s.store || '', hasPin: !!s.pinHash, locked: (Number(s.fail) || 0) >= L.STAFF_MAX_FAIL, codeExp: s.pinHash ? '' : codeExp(s) };
+    return { id: s.id, name: s.name, unit: s.unit, store: s.store || '', hasPin: !!s.pinHash, locked: isWaiting(s), codeExp: s.pinHash ? '' : codeExp(s) };
   }
   function withStatus(p, td) { var o = Object.assign({}, p); o.status = L.status(p, td); return o; }
   function myReadIds(sid) {
@@ -79,6 +84,11 @@ function makeService_(L, store, files, auth, clock, clockSrc, lineVerify, opts) 
     var ok = {}; posts.forEach(function (p) { ok[p.id] = 1; });
     var o = {}; store.getReads().forEach(function (r) { if (r.staffId === sid && ok[r.postId]) o[r.postId] = r.at; }); return o;
   }
+  // 這筆回條的簽名時間早於（或同一毫秒＝先後分不出來，寧可標示）公告「最後一次內容修改」＝簽的是修改前的版本
+  function signedBeforeEdit(r, p) {
+    var a = Date.parse(r && r.at || ''), b = Date.parse(p && p.contentAt || '');
+    return isFinite(a) && isFinite(b) && a <= b;
+  }
   function targets(p) {
     return store.getStaff().filter(function (s) { return s.active && L.mustSign(s.unit, p); });
   }
@@ -88,6 +98,10 @@ function makeService_(L, store, files, auth, clock, clockSrc, lineVerify, opts) 
       (d.files || []).map(function (f) { return f && f.id; })]);
     var h = 5381; for (var i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0;
     return h.toString(36) + ':' + s.length;
+  }
+  // 重複上架比對用的內容指紋：標題、內文、對象、上架日、到期日、置頂、附件（不含編號）
+  function dupFingerprint(d) {
+    return JSON.stringify([String(d.title || '').trim(), d.body || '', L.normUnits(d.units), d.publishOn || '', d.expiresOn || '', !!d.pinned, (d.files || []).map(function (f) { return f && f.id; })]);
   }
   function nextId(prefix, list, width) {
     var n = 0;
@@ -116,8 +130,9 @@ function makeService_(L, store, files, auth, clock, clockSrc, lineVerify, opts) 
   var H = {
     // 不回 hasPin（2026-10-14）：不讓沒登入的人看出誰還沒設密碼
     roster: function () {
-      return store.getStaff().filter(function (s) { return s.active; }).map(function (s) {
-        return { id: s.id, name: L.maskName(s.name), unit: s.unit, store: s.store || '', locked: (Number(s.fail) || 0) >= L.STAFF_MAX_FAIL };
+      var act = store.getStaff().filter(function (s) { return s.active; }), names = L.maskNames(act);   // 同單位同門市遮罩後一樣的才多露資訊，其他人照舊
+      return act.map(function (s) {
+        return { id: s.id, name: names[s.id], unit: s.unit, store: s.store || '', locked: isWaiting(s) };
       });
     },
     // 設密碼必須證明是本人（2026-10-14）：①帶登入憑證（沒密碼的人只可能是剛用打卡綁定的 LINE 登入）或 ②主管給的啟用碼
@@ -138,7 +153,7 @@ function makeService_(L, store, files, auth, clock, clockSrc, lineVerify, opts) 
           e.left = L.CODE_MAX_FAIL - a.fail; throw e;
         }
       }
-      s.salt = auth.newSalt(); s.pinHash = auth.hashPin(s.salt, q.pin); s.pinVer = (Number(s.pinVer) || 0) + 1; s.fail = 0; s.act = '';
+      s.salt = auth.newSalt(); s.pinHash = auth.hashPin(s.salt, q.pin); s.pinVer = (Number(s.pinVer) || 0) + 1; s.fail = 0; s.lockUntil = 0; s.act = '';
       store.saveStaff(s);
       log('設定密碼', s.id, s.name + (viaLine ? '（LINE 登入後設定）' : '（啟用碼）'));   // 留下誰、何時、用哪種方式設的
       return { token: auth.makeStaffToken(store.secret(), s.id, s.pinVer), me: me(s), board: boardFor(s) };
@@ -146,11 +161,12 @@ function makeService_(L, store, files, auth, clock, clockSrc, lineVerify, opts) 
     login: function (q) {
       var s = findStaff(q.staffId);
       if (!s.pinHash) throw err('NO_PIN', '尚未設定密碼');
-      var r = auth.staffLogin(s, String(q.pin || ''));
-      if (r.fail !== (Number(s.fail) || 0)) { s.fail = r.fail; store.saveStaff(s); }
+      var r = auth.staffLogin(s, String(q.pin || ''), clock.nowMs());
+      if (r.fail !== (Number(s.fail) || 0) || (Number(r.lockUntil) || 0) !== (Number(s.lockUntil) || 0)) { s.fail = r.fail; s.lockUntil = r.lockUntil || 0; store.saveStaff(s); }
       if (!r.ok) {
-        var e = err(r.code, r.code === 'LOCKED' ? '密碼錯誤太多次，已鎖定' : '密碼錯誤（還可以試 ' + r.left + ' 次）');
-        e.left = r.left; throw e;
+        // 輸錯太多次：等待（不鎖死）。等待中連正確的密碼也不放行（見 Auth.staffLogin）；等完就能登入。LINE／管理系統登入不受影響
+        var e = err(r.code, r.code === 'WAIT' ? '密碼輸錯太多次，請等 ' + waitText(r.until - clock.nowMs()) + '後再試（也可以從 LINE 或管理系統進入）' : '密碼錯誤（還可以試 ' + r.left + ' 次）');
+        e.left = r.left; if (r.until) e.until = r.until; throw e;
       }
       return { token: auth.makeStaffToken(store.secret(), s.id, s.pinVer), me: me(s), board: boardFor(s) };
     },
@@ -172,7 +188,7 @@ function makeService_(L, store, files, auth, clock, clockSrc, lineVerify, opts) 
       // 同仁名單改讀管理系統（dzy）時，一個 LINE 不可能合法地對到兩位在職者（同一打卡編號／LINE 雜湊對兩個帳號＝資料有問題）：
       // 一律拒絕、不讓人選，退回選名字＋密碼。舊模式（clock）維持回 choices：同一人在佈告欄有兩筆（跨單位、判定前各同步一次）是既有的合法情境
       if (all.length > 1 && staffSource === 'dzy') throw err('LINE_AMBIGUOUS', 'LINE 登入對到不只一位同仁，請選你的名字登入');
-      if (hits.length > 1) return { choices: hits.map(function (s) { return { id: s.id, name: L.maskName(s.name), unit: s.unit }; }) };
+      if (hits.length > 1) { var cn = L.maskNames(store.getStaff().filter(function (x) { return x.active; })); return { choices: hits.map(function (s) { return { id: s.id, name: cn[s.id], unit: s.unit }; }) }; }
       var s = hits[0];
       return { token: auth.makeStaffToken(store.secret(), s.id, s.pinVer), me: me(s), board: boardFor(s), needPin: !s.pinHash };
     },
@@ -265,6 +281,7 @@ function makeService_(L, store, files, auth, clock, clockSrc, lineVerify, opts) 
         var ids = {}; tg.forEach(function (s) { ids[s.id] = 1; });
         o.readCount = reads.filter(function (r) { return r.postId === p.id && ids[r.staffId]; }).length;
         o.targetCount = tg.length;
+        if (p.contentAt) o.staleCount = reads.filter(function (r) { return r.postId === p.id && ids[r.staffId] && signedBeforeEdit(r, p); }).length;   // 其中簽名後內容又被修改過的人數
         return o;
       });
       var staff = store.getStaff().filter(function (s) { return s.active; }).map(adminRow);
@@ -286,14 +303,14 @@ function makeService_(L, store, files, auth, clock, clockSrc, lineVerify, opts) 
       var byId = {}; reads.forEach(function (r) { if (sigs) r.sig = sigs[r.staffId] || null; byId[r.staffId] = r; });
       var rows = targets(p).map(function (s) {
         var r = byId[s.id]; delete byId[s.id];
-        return { staffId: s.id, name: s.name, unit: s.unit, active: true, inTarget: true, read: !!r, at: r ? r.at : null, sig: r ? r.sig : null };
+        return { staffId: s.id, name: s.name, unit: s.unit, active: true, inTarget: true, read: !!r, at: r ? r.at : null, sig: r ? r.sig : null, editedAfter: !!(r && signedBeforeEdit(r, p)) };
       });
       var allStaff = store.getStaff();
       Object.keys(byId).forEach(function (k) {           // 已刪除、或公告改單位後不在對象內但簽過的人：紀錄保留、不計入人數
         var r = byId[k], st = allStaff.filter(function (x) { return x.id === r.staffId; })[0];
-        rows.push({ staffId: r.staffId, name: r.name, unit: r.unit, active: !!(st && st.active), inTarget: false, read: true, at: r.at, sig: r.sig });
+        rows.push({ staffId: r.staffId, name: r.name, unit: r.unit, active: !!(st && st.active), inTarget: false, read: true, at: r.at, sig: r.sig, editedAfter: signedBeforeEdit(r, p) });
       });
-      return { rows: rows };
+      return { rows: rows, contentAt: p.contentAt || '' };
     },
     uploadFile: function (q) {
       requireAdmin(q);
@@ -316,6 +333,16 @@ function makeService_(L, store, files, auth, clock, clockSrc, lineVerify, opts) 
         if (!d.id) d.id = prev.id;       // 第一次其實已建立、之後又改了內容：改成編輯那一則，不另建、也不丟掉修改
       }
       var bad = L.postProblem(d); if (bad) throw err('BAD_REQ', bad);
+      // 擋重複上架（2026-12-24 B5）：新增公告時，若 DUP_POST_WINDOW_MS 內已有「一模一樣、而且還上架著」的公告（兩個分頁各按一次、重新整理後再按），
+      // 後端直接擋下並回 DUPLICATE；主管確認真的要再上一則，前端帶 confirmDup:true 重送就放行。只看新增，編輯不擋；不靠前端按鈕變灰
+      if (!d.id && q.confirmDup !== true) {
+        var dupKey = dupFingerprint(d), nowT = clock.nowMs();
+        var dup = store.getPosts().filter(function (x) {
+          var t = Date.parse(x.createdAt || '');
+          return x.published !== false && isFinite(t) && nowT - t >= 0 && nowT - t < L.DUP_POST_WINDOW_MS && dupFingerprint(x) === dupKey;
+        })[0];
+        if (dup) { var de = err('DUPLICATE', '剛剛已經上架過一模一樣的公告（' + dup.id + '），這次沒有重複建立。如果真的要再上一則，請確認後再送出'); de.dupId = dup.id; throw de; }
+      }
       var fl = (d.files || []).map(function (f) {
         var t = L.fileType(f && f.name);
         if (!t || !f.id) throw err('BAD_TYPE', '附件格式錯誤');            // 類型一律由副檔名判斷，不信任前端
@@ -330,7 +357,11 @@ function makeService_(L, store, files, auth, clock, clockSrc, lineVerify, opts) 
         var day = clock.today().replace(/-/g, '');
         p = { id: nextId('P-' + day + '-', store.getPosts(), 3), published: true, offOn: '', createdAt: now };
       }
+      // 簽名後內容有修改（2026-12-24 B3）：編輯時標題、內文、附件任一有變，記下這次修改時間 contentAt（回條拿它跟簽名時間比）。
+      // 只記「讀的人看得到的內容」；對象單位、上架／到期日、置頂不算。小改（錯字）與大改不分。沒有這個欄位＝從沒被改過（或是這個功能之前改的，查不到）
+      var before = d.id ? L.postContentKey(p) : '';
       p.title = String(d.title).trim(); p.body = String(d.body || ''); p.units = L.normUnits(d.units);
+      if (d.id && L.postContentKey({ title: p.title, body: p.body, files: fl }) !== before) p.contentAt = now;
       p.publishOn = d.publishOn; p.expiresOn = d.expiresOn || ''; p.pinned = !!d.pinned; p.files = fl; p.updatedAt = now;
       if (fl.length) files.share(fl.map(function (f) { return f.id; }));   // 先驗證並分享（不合格的 id 在這裡就被擋，公告不會寫入）
       store.savePost(p);                                                  // 再寫試算表
@@ -382,7 +413,7 @@ function makeService_(L, store, files, auth, clock, clockSrc, lineVerify, opts) 
       requireAdmin(q, true);
       if (staffSource === 'dzy') throw err('BAD_REQ', '同仁名單已改由管理系統同步，不再使用打卡同步');
       if (!clockSrc) throw err('BAD_REQ', '未設定打卡系統來源');
-      var got = clockSrc.read(), all = store.getStaff(), added = [], adopted = 0, moved = [], notes = [], relinked = [];
+      var got = clockSrc.read(), all = store.getStaff(), added = [], adopted = 0, moved = [], notes = [], relinked = [], reactivated = [];
       var liveKeys = {};
       got.rows.forEach(function (r) {
         var key = r.src + ':' + r.empId, name = String(r.name || '').trim();
@@ -392,6 +423,10 @@ function makeService_(L, store, files, auth, clock, clockSrc, lineVerify, opts) 
         // 跨店同名（L.resolveClockRows 標的）：hold＝待 Eason 判定、dupOf＝不是主店那列，都不新增
         if (r.hold || r.dupOf) return;
         var mine = all.filter(function (s) { return s.src === key; }), had = mine.filter(function (s) { return s.active; })[0] || mine[0], migrated = false;   // 同來源有在職的就取在職那筆（#37 N2）
+        // 回任（2026-12-24）：這個人先前是被「打卡同步自動停用」（offBy='clock'）的，現在打卡名單又在職 → 恢復（密碼、簽名紀錄都還在；主管手動刪除的沒有 offBy，不會被復活）
+        if (had && !had.active && had.offBy === 'clock' && !r.hold && !r.dupOf) {
+          had.active = true; had.deletedAt = ''; delete had.offBy; store.saveStaff(had); reactivated.push(had.id);
+        }
         if (had && !had.active) {
           // 打卡同步來的那筆已在佈告欄刪除、主管又手動新增同名在職同仁（2026-10-12 實遇：央廚同步來的被刪、改手動加在總部鼎兆元）：
           // 來源改接到手動那筆，LINE 綁定才對得到。單位與門市照主管手動設的（判定過主店的照主店，同下方 decided 分支）；同名手動在職不只一位就不猜
@@ -435,9 +470,26 @@ function makeService_(L, store, files, auth, clock, clockSrc, lineVerify, opts) 
         var s = { id: nextId('S-', all, 3), name: name, unit: r.unit, pinHash: '', salt: '', pinVer: 0, fail: 0, active: true, createdAt: iso(), deletedAt: '', src: key, store: r.store || '', lineHash: '' };
         store.saveStaff(s); all.push(s); added.push(name + '（' + L.STAFF_UNIT_NAME[r.unit] + '）');
       });
+      // 自動停用打卡已離職者（2026-12-24，預設關）：開關開著才做。「停用」＝從名單與未簽統計拿掉、不能再登入；已簽的回條、歷史公告的簽名紀錄一筆都不動。
+      // 來源讀取失敗／空名單／一次人數異常多（L.offboardPlan）＝這次一個都不停用，並寫進操作紀錄、回傳 offboardBlocked 給管理頁示警
+      var removed = [], offboardBlocked = '';
+      if (offboardOn) {
+        var plan = L.offboardPlan(all, got);
+        offboardBlocked = plan.blocked;
+        plan.notes.forEach(function (n) { notes.push(n); });
+        if (!plan.blocked) plan.ids.forEach(function (id) {
+          var s = all.filter(function (x) { return x.id === id; })[0];
+          if (!s || !s.active) return;
+          s.active = false; s.deletedAt = iso(); s.offBy = 'clock'; s.lineHash = ''; s.pinVer = (Number(s.pinVer) || 0) + 1;   // pinVer+1：之後回任時，離職前發出的舊憑證不會復活
+          store.saveStaff(s); removed.push(s.id);
+        });
+        if (offboardBlocked) log('打卡同步停用被擋', '', offboardBlocked);
+        else if (removed.length) log('打卡同步停用', '', '停用打卡已離職 ' + removed.length + ' 人：' + removed.join('、'));
+      }
       applyLineHash(got);                                                   // LINE 綁定：在職→打卡名單的 lineHash，離職／沒綁→清空（只在值有變時寫入）
       var left = all.filter(function (s) { return s.active && s.src && !liveKeys[s.src] && got.sources.indexOf(s.src.split(':')[0]) >= 0; })
         .map(function (s) { return { id: s.id, name: s.name, unit: s.unit }; });
+      if (reactivated.length) log('打卡同步回任', '', '恢復 ' + reactivated.length + ' 人：' + reactivated.join('、'));
       if (added.length || adopted || moved.length) log('打卡同步', '', '新增 ' + added.length + ' 人、對應 ' + adopted + ' 人' + (moved.length ? '、改主店 ' + moved.join('、') : ''));
       // 同一人在佈告欄有兩筆（判定前已從兩家店各同步一次）：只列出，請主管到同仁名單刪掉多的那筆
       var dup = [];
@@ -446,7 +498,9 @@ function makeService_(L, store, files, auth, clock, clockSrc, lineVerify, opts) 
         var mine = all.filter(function (s) { return s.active && (s.src === r.src + ':' + r.empId || (r.aka || []).indexOf(s.src) >= 0); });
         if (mine.length > 1) dup.push('「' + String(r.name).trim() + '」在同仁名單有 ' + mine.length + ' 筆（' + mine.map(function (s) { return s.id; }).join('、') + '），主店是 ' + L.STAFF_UNIT_NAME[r.unit] + '，請刪掉多的那筆');
       });
-      return { added: added, adopted: adopted, left: left, counts: got.counts, errors: (got.errors || []).concat(got.messages || [], dup, notes), moved: moved, relinked: relinked };
+      var out = { added: added, adopted: adopted, left: left, counts: got.counts, errors: (got.errors || []).concat(got.messages || [], dup, notes), moved: moved, relinked: relinked };
+      if (offboardOn) { out.autoOffboard = true; out.removed = removed; out.reactivated = reactivated; out.offboardBlocked = offboardBlocked; }   // 開關關著時回傳格式與舊版完全相同
+      return out;
     },
     staffDelete: function (q) {
       requireAdmin(q, true);
@@ -457,7 +511,7 @@ function makeService_(L, store, files, auth, clock, clockSrc, lineVerify, opts) 
     staffResetPin: function (q) {
       requireAdmin(q, true);
       var s = findStaff(q.staffId);
-      s.pinHash = ''; s.salt = ''; s.pinVer = (Number(s.pinVer) || 0) + 1; s.fail = 0;
+      s.pinHash = ''; s.salt = ''; s.pinVer = (Number(s.pinVer) || 0) + 1; s.fail = 0; s.lockUntil = 0;
       var c = issueCode(s); store.saveStaff(s);
       log('重設密碼', s.id, s.name + '（已產生啟用碼）'); return { code: c.code, exp: c.exp, staff: adminRow(s) };
     },
@@ -488,6 +542,7 @@ function makeService_(L, store, files, auth, clock, clockSrc, lineVerify, opts) 
         var o = { ok: false, code: e.code, message: e.message };
         if (e.left !== undefined) o.left = e.left;
         if (e.until) o.until = e.until;
+        if (e.dupId) o.dupId = e.dupId;
         return o;
       }
       if (typeof console !== 'undefined') console.error(action + ': ' + (e && e.stack || e));   // 內部錯誤只進紀錄，不回給前端（C12）

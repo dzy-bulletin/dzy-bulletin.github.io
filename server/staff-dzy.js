@@ -160,7 +160,8 @@ function dzyApply(staff, dirNorm, got, nowIso) {
       return;
     }
     if (!S.active) {
-      if (S.offBy === 'dzy') { S.active = true; S.deletedAt = ''; delete S.offBy; ch.reactivated.push(S.id); }
+      // offBy 'clock'＝以前被「打卡同步自動停用」（CLOCK_AUTO_OFFBOARD，2026-12-24）停的：改成管理系統同步後，管理系統說在職就恢復
+      if (S.offBy === 'dzy' || S.offBy === 'clock') { S.active = true; S.deletedAt = ''; delete S.offBy; ch.reactivated.push(S.id); }
       else { notes.push(S.id + ' 在佈告欄被手動刪除，管理系統仍在職：不自動加回（要加回請在同仁名單手動新增）'); return; }
     }
     if (S.name !== p.name) { S.name = p.name; ch.renamed.push(S.id); }
@@ -416,7 +417,7 @@ async function runMigrate(o) {
 }
 // G3：人工確認認領時清掉舊帳號的憑證：密碼、LINE 綁定都清，pinVer+1 讓已登入的手機失效
 // seeAll 一起清（#45-2）：換人認領不繼承前一位的總監可見，下一輪同步依新的人的職稱再給
-function clearCredentials(s) { s.pinHash = ''; s.salt = ''; s.fail = 0; s.lineHash = ''; delete s.seeAll; s.pinVer = (Number(s.pinVer) || 0) + 1; }
+function clearCredentials(s) { s.pinHash = ''; s.salt = ''; s.fail = 0; s.lockUntil = 0; s.lineHash = ''; delete s.seeAll; s.pinVer = (Number(s.pinVer) || 0) + 1; }
 // 人工認領：S-xxx 與 DZY 編號由人確認是同一人（姓名不一致時 dzyApply 不會自動認領）。o: { dir, fetchDir, id, dzy }
 async function runClaim(o) {
   const dirN = await o.fetchDir();
@@ -455,7 +456,7 @@ function runRollback(o) {
       const up = db.prepare('UPDATE staff SET json = ? WHERE id = ?'); let restored = 0;
       cur.forEach((c) => {
         let n = c;
-        if (byId[c.id]) { n = Object.assign({}, byId[c.id], { pinHash: c.pinHash, salt: c.salt, fail: c.fail, pinVer: c.pinVer }); delete n.offBy; restored++; }
+        if (byId[c.id]) { n = Object.assign({}, byId[c.id], { pinHash: c.pinHash, salt: c.salt, fail: c.fail, lockUntil: c.lockUntil, pinVer: c.pinVer }); delete n.offBy; restored++; }
         n.pinVer = (Number(n.pinVer) || 0) + 1;
         delete n.seeAll;   // 回打卡模式後沒有任何同步會收回 seeAll → 一律清掉（#45-2）；總監回退期只看自己單位
         up.run(JSON.stringify(n), n.id);

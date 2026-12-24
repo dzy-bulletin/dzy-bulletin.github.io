@@ -162,9 +162,12 @@ def main():
             check('A 伺服器模式不顯示本機假資料提示', pg.locator('#demoBar').is_hidden())
 
         locked = next(s for s in W.active_staff() if s.get('fail', 0) >= 3)
-        open_group(locked); click(f'[data-pick="{locked["id"]}"]', '點鎖定者'); scan('已鎖定')
-        check('A 鎖定者顯示忘記密碼說明', '已鎖定' in text('.sheet') and '重設密碼' in text('.sheet'))
-        click('#pfBack2', '我知道了→回名單'); click(f'[data-pick="{locked["id"]}"]'); click('#pfBack', '返回→回名單')
+        # 2026-12-24：連錯 3 次改「等待」不鎖死——名單標 🔒 的人點開仍是輸入密碼畫面，上面多一行等待提示；輸入（連正確的也）回「請等 N 分鐘」
+        open_group(locked); click(f'[data-pick="{locked["id"]}"]', '點等待中的人'); scan('輸入密碼（等待提示）')
+        check('A 等待中的人：有等待提示、仍有密碼輸入框', pg.locator('#pfWait').count() == 1 and pg.locator('#pv').count() == 1)
+        pg.fill('#pv', locked['pin']); click('#pfGo', '輸入正確密碼→等待中不放行'); pg.wait_for_selector('#pfErr:not(:empty)')
+        check('A 等待中連正確密碼也不放行（顯示請等幾分鐘）', '等' in text('#pfErr') and ('分鐘' in text('#pfErr') or '小時' in text('#pfErr')))
+        click('#pfBack', '返回→回名單')
 
         nopin = next(s for s in W.active_staff() if not s['pin'])
         open_group(nopin); click(f'[data-pick="{nopin["id"]}"]', '點未設密碼者'); scan('輸入密碼（名單不透露誰沒設）')
@@ -247,7 +250,7 @@ def main():
         scan('輸入密碼'); pg.fill('#pv', '0000' if W.staff[hqb]['pin'] != '0000' else '1357'); click('#pfGo')
         check('A 輸錯顯示剩餘次數', '還可以試 2 次' in text('#pfErr'))
         W.staff[hqb]['fail'] = 1
-        click('#pfForgot', '忘記密碼'); scan('忘記密碼'); check('A 忘記密碼說明', '重設密碼' in text('.sheet .content'))
+        click('#pfForgot', '忘記密碼'); scan('忘記密碼'); check('A 忘記密碼說明', 'LINE' in text('.sheet .content') and '管理系統' in text('.sheet .content'))
         click('#fgBack', '返回密碼'); click('#pfForgot'); click('#fgOk', '我知道了→回名單')
         login(hqb); W.staff[hqb]['fail'] = 0
         verify_board(hqb, td, f'A {D.STAFF_UNIT_NAME[W.staff[hqb]["unit"]]}')

@@ -92,10 +92,10 @@ r = call('history', { token: tok });
 eq('history only off', r.data.posts.every(p => p.status.state === 'off'), true);
 eq('history order（小辛辣只看得到小辛辣＋全部）', r.data.posts.map(p => p.status.offDate), ['2026-08-31', '2026-08-15']);
 
-// login：連錯 3 次鎖
+// login：連錯 3 次改「等待」（不鎖死）；細節與等待時間表見 test/bul-fix.test.js
 eq('login bad1', [call('login', { staffId: 'S-013', pin: '1111' }).code, C('login', { staffId: 'S-013', pin: '1111' }).left], ['BAD_PIN', 1]);
-eq('login bad3 locks', C('login', { staffId: 'S-013', pin: '1111' }).code, 'LOCKED');
-eq('login locked right pin', C('login', { staffId: 'S-013', pin: '2580' }).code, 'LOCKED');
+eq('login bad3 → 等待', C('login', { staffId: 'S-013', pin: '1111' }).code, 'WAIT');
+eq('login 等待中連正確密碼也不放行', C('login', { staffId: 'S-013', pin: '2580' }).code, 'WAIT');
 eq('roster shows locked', C('roster').data.find(s => s.id === 'S-013').locked, true);
 eq('existing token still valid while locked', C('board', { token: tok }).ok, true);
 
