@@ -250,7 +250,7 @@ def main():
         scan('輸入密碼'); pg.fill('#pv', '0000' if W.staff[hqb]['pin'] != '0000' else '1357'); click('#pfGo')
         check('A 輸錯顯示剩餘次數', '還可以試 2 次' in text('#pfErr'))
         W.staff[hqb]['fail'] = 1
-        click('#pfForgot', '忘記密碼'); scan('忘記密碼'); check('A 忘記密碼說明', '重設密碼' in text('.sheet .content'))
+        click('#pfForgot', '忘記密碼'); scan('忘記密碼'); check('A 忘記密碼說明', 'LINE' in text('.sheet .content') and '管理系統' in text('.sheet .content'))
         click('#fgBack', '返回密碼'); click('#pfForgot'); click('#fgOk', '我知道了→回名單')
         login(hqb); W.staff[hqb]['fail'] = 0
         verify_board(hqb, td, f'A {D.STAFF_UNIT_NAME[W.staff[hqb]["unit"]]}')
