@@ -32,9 +32,10 @@ var DZYB = (function () {
   var MAX_BYTES = 20 * 1024 * 1024;
   var STAFF_MAX_FAIL = 3;           // C14：同一人連續輸錯幾次後開始「等待」（前 3 次不等；2026-12-24 起不再鎖死，見 staffWaitMs）
   // 同仁密碼登入的等待規則（2026-12-24，取代「連錯 3 次鎖到主管重設」）：第 3 次錯起等 STAFF_WAIT_BASE_MS，之後每多錯一次加倍，上限 STAFF_WAIT_MAX_MS。
+  // 上限定 24 小時（第 1 輪是 15 分鐘，審查發現每個帳號每天可被猜約 96 次、等於擋不住）：單一帳號 30 天內最多能試 42 次（第 3 次錯後依序等 1、2、4…分鐘，錯第 14 次起每次等 24 小時）。一般人輸錯 3、4、5 次仍只等 1、2、4 分鐘
   // 等待中一律不比對密碼（連正確的也不放行，不累計、不延長）；等完輸入正確密碼即可登入並歸零。數字只在這裡改
   var STAFF_WAIT_BASE_MS = 60 * 1000;
-  var STAFF_WAIT_MAX_MS = 15 * 60 * 1000;
+  var STAFF_WAIT_MAX_MS = 24 * 60 * 60 * 1000;
   // 打卡同步自動停用離職者（預設關，由伺服器開關 CLOCK_AUTO_OFFBOARD 決定）的煞車：一次要停用的人數超過 min(OFFBOARD_MAX_COUNT, 在職人數 × OFFBOARD_MAX_RATIO) 就一個都不停用
   var OFFBOARD_MAX_COUNT = 5;
   var OFFBOARD_MAX_RATIO = 0.2;
@@ -172,14 +173,18 @@ var DZYB = (function () {
 
   // 打卡同步自動停用離職者的計畫（只算、不寫）。staff＝目前整份同仁名單；got＝打卡名單 { rows, sources, errors }。
   // 回傳 { ids:[要停用的同仁編號], candidates:[打卡已離職的在職同仁編號], blocked:'' 或原因, limit, active, notes:[] }。
-  // blocked 有值＝這一輪一個都不停用：來源讀不到／格式不符／有來源回空名單／整份空／一次人數超過上限（min(OFFBOARD_MAX_COUNT, 在職 × OFFBOARD_MAX_RATIO)）
+  // blocked 有值＝這一輪一個都不停用：來源讀不到或缺欄（訊息帶出打卡端回報的原文）／格式不符／有來源回空名單或在職人數 0／整份空／一次人數超過上限（min(OFFBOARD_MAX_COUNT, 在職 × OFFBOARD_MAX_RATIO)）
   function offboardPlan(staff, got) {
     var list = staff || [], active = list.filter(function (s) { return s && s.active; });
     var res = { ids: [], candidates: [], blocked: '', limit: Math.floor(Math.min(OFFBOARD_MAX_COUNT, active.length * OFFBOARD_MAX_RATIO)), active: active.length, notes: [] };
     var rows = got && Array.isArray(got.rows) ? got.rows : null, srcs = got && Array.isArray(got.sources) ? got.sources : null;
     if (!rows || !srcs) { res.blocked = '打卡名單格式不符，這次不停用任何人'; return res; }
     if (!rows.length || !srcs.length) { res.blocked = '打卡名單是空的，這次不停用任何人'; return res; }
-    if (Array.isArray(got.errors) && got.errors.length) { res.blocked = '有打卡來源讀取失敗（' + got.errors.length + ' 項），這次不停用任何人'; return res; }
+    if (Array.isArray(got.errors) && got.errors.length) {
+      // 來源回報的每一項（打卡端已寫成「<店名>：名冊沒有 line_user_id 欄…」或「<店名>：讀取失敗…」）原文帶出來，不再一律說成「讀取失敗」。LINE 欄缺也算（行為不變：整批不停用）
+      res.blocked = '有打卡來源回報問題（' + got.errors.length + ' 項），這次不停用任何人：' + got.errors.slice(0, 5).map(function (e) { return String(e); }).join('；') + (got.errors.length > 5 ? '…（還有 ' + (got.errors.length - 5) + ' 項）' : '');
+      return res;
+    }
     var per = {}, live = {}, liveNames = {};
     rows.forEach(function (r) {
       if (!r) return;
@@ -189,6 +194,10 @@ var DZYB = (function () {
     });
     var empty = srcs.filter(function (c) { return !per[c]; });
     if (empty.length) { res.blocked = '打卡來源 ' + empty.join('、') + ' 回空名單，這次不停用任何人'; return res; }
+    // 任一來源「在職人數 0」（整份名冊都標離職／離職欄被誤填）當成來源異常：整批不停用。上限是算全體、不是分店算，小店整店變不在職時不加這條會被一次全停
+    var act = {}; rows.forEach(function (r) { if (r && r.active) act[r.src] = (act[r.src] || 0) + 1; });
+    var zero = srcs.filter(function (c) { return !act[c]; });
+    if (zero.length) { res.blocked = '打卡來源 ' + zero.join('、') + ' 的在職人數是 0（可能是名單異常），這次不停用任何人'; return res; }
     active.forEach(function (s) {
       if (!s.src || live[s.src] || srcs.indexOf(String(s.src).split(':')[0]) < 0) return;
       res.candidates.push(s.id);

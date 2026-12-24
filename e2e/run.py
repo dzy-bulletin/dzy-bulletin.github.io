@@ -166,7 +166,7 @@ def main():
         open_group(locked); click(f'[data-pick="{locked["id"]}"]', '點等待中的人'); scan('輸入密碼（等待提示）')
         check('A 等待中的人：有等待提示、仍有密碼輸入框', pg.locator('#pfWait').count() == 1 and pg.locator('#pv').count() == 1)
         pg.fill('#pv', locked['pin']); click('#pfGo', '輸入正確密碼→等待中不放行'); pg.wait_for_selector('#pfErr:not(:empty)')
-        check('A 等待中連正確密碼也不放行（顯示請等幾分鐘）', '等' in text('#pfErr') and '分鐘' in text('#pfErr'))
+        check('A 等待中連正確密碼也不放行（顯示請等幾分鐘）', '等' in text('#pfErr') and ('分鐘' in text('#pfErr') or '小時' in text('#pfErr')))
         click('#pfBack', '返回→回名單')
 
         nopin = next(s for s in W.active_staff() if not s['pin'])

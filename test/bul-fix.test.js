@@ -51,8 +51,9 @@ const adminTok = () => A.makeAdminToken('SECRET', 1, T.now + 3600e3);
   const by = (id) => st.d.staff.find((s) => s.id === id);
   const login = (id, pin) => sv.call('login', { staffId: id, pin });
   const t0 = T.now;
-  eq('①門檻常數集中在 js/logic.js：連錯 3 次起等、1 分鐘起、上限 15 分鐘', [L.STAFF_MAX_FAIL, L.STAFF_WAIT_BASE_MS, L.STAFF_WAIT_MAX_MS], [3, 60e3, 15 * 60e3]);
-  eq('①等待時間表（錯第 1～10 次）', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => L.staffWaitMs(n) / MIN), [0, 0, 1, 2, 4, 8, 15, 15, 15, 15]);
+  eq('①門檻常數集中在 js/logic.js：連錯 3 次起等、1 分鐘起、上限 24 小時（第 2 輪審查：15 分鐘＝每帳號每天可猜約 96 次）', [L.STAFF_MAX_FAIL, L.STAFF_WAIT_BASE_MS, L.STAFF_WAIT_MAX_MS], [3, 60e3, 24 * 60 * 60e3]);
+  // 自己算：第 n 次錯（n≥3）等 2^(n-3) 分鐘，封頂 1440 分鐘（24 小時）：1、2、4、8、16、32、64、128、256、512、1024（第 13 次）、2048→1440（第 14 次起）
+  eq('①等待時間表（錯第 1～14 次，分鐘；第 14 次起封頂 24 小時）', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 40].map((n) => L.staffWaitMs(n) / MIN), [0, 0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 1440, 1440, 1440]);
   eq('①前兩次錯：BAD_PIN 並告知剩幾次', [login('S-001', '0000').code, login('S-001', '0000').left], ['BAD_PIN', 1]);
   const r3 = login('S-001', '0000');
   eq('①第 3 次錯：WAIT、等 1 分鐘、訊息說等幾分鐘', [r3.code, r3.until - T.now, /等 1 分鐘/.test(r3.message)], ['WAIT', MIN, true]);
@@ -76,10 +77,11 @@ const adminTok = () => A.makeAdminToken('SECRET', 1, T.now + 3600e3);
     times.push((T.now - t0) / MIN);
     if (r.until) { T.now = r.until - 1; early.push(sv2.call('login', { staffId: 'S-001', pin: '2580' }).code); T.now = r.until; }   // 差 1 毫秒再試（連正確的也不行）
   }
-  eq('①連續猜 20 次：第 20 次落在第 210 分鐘（總耗時下限 3.5 小時；前 3 次不用等）', [times[19], times.slice(0, 8)], [210, [0, 0, 0, 1, 3, 7, 15, 30]]);
+  // 自己算：第 k 次猜的時刻＝前面各次等待加總：第 4～13 次＝2^(k-3)-1 分鐘（1、3、7、…、1023），第 14 次＝1023+1024＝2047，之後每次再加 1440：第 20 次＝2047+6×1440＝10687 分鐘（約 7.4 天）
+  eq('①連續猜 20 次：第 20 次落在第 10687 分鐘（約 7.4 天；前 3 次不用等）', [times[19], times], [10687, [0, 0, 0, 1, 3, 7, 15, 31, 63, 127, 255, 511, 1023, 2047, 3487, 4927, 6367, 7807, 9247, 10687]]);
   ok('①每次差 1 毫秒再試都被擋', early.length === 18 && early.every((c) => c === 'WAIT'));
   // 全部猜完 4 位數（約 9 千種）的下限：用同一張表算
-  let tot = 0; for (let k = 3; k < 9000; k++) tot += L.staffWaitMs(k) / MIN; console.log('   （參考）把 4 位數全部猜完的總耗時下限約 ' + Math.round(tot / 60 / 24) + ' 天');
+  let tot = 0; for (let k = 3; k < 9976; k++) tot += L.staffWaitMs(k) / MIN; console.log('   （參考）把 9976 組有效 4 位數全部猜完的總耗時下限約 ' + Math.round(tot / 60 / 24 / 365) + ' 年');
 
   // 舊規則鎖住的帳號（fail ≥ 3、沒有 lockUntil）：上線後等同「等完了」
   T.now = t0;
@@ -91,6 +93,34 @@ const adminTok = () => A.makeAdminToken('SECRET', 1, T.now + 3600e3);
   // 重設密碼、設新密碼會清掉等待
   sv3.call('staffResetPin', { atoken: adminTok(), staffId: 'S-002' });
   eq('①管理者重設密碼：等待與連錯次數清掉', [st3.d.staff[1].fail, st3.d.staff[1].lockUntil], [0, 0]);
+
+  // ---- 第 2 輪（審查擋項）：單一帳號 30 天內最多能試幾次 ----
+  // 自己照規則算（不 import 被測模組）：第 n 次錯後等 min(1440, 2^(n-3)) 分鐘；前 2 次不用等。每次都剛好等完才猜＝攻擊者的最快速度
+  const calc = (days) => { let t = 0, n = 0; while (true) { n++; if (t > days * 1440) return n - 1; t += n >= 3 ? Math.min(1440, Math.pow(2, n - 3)) : 0; } };
+  eq('①自己算：單一帳號 1 天／7 天／30 天最多試 13／19／42 次', [calc(1), calc(7), calc(30)], [13, 19, 42]);
+  ok('①自己算：30 天最多試 ≤ 45 次（第 1 輪 15 分鐘上限＝約 2886 次）', calc(30) <= 45);
+  // 實跑真的登入流程：連猜 31 天，每次都選在能試的最早時刻（等待結束的那一毫秒），數「真的比對了密碼」的次數（回 BAD_PIN 或 WAIT 以外）
+  {
+    const stp = memStore([withPin('S-001', '測甲', 'mala', '2580')]), svp = makeService_(L, stp, FILES, A, clock);
+    T.now = t0; let tried = 0, nextAt = T.now; const cnt = { 1: 0, 7: 0, 30: 0 }; const end = t0 + 31 * 864e5;
+    while (nextAt <= end) {
+      T.now = nextAt; const f0 = stp.d.staff[0].fail, r = svp.call('login', { staffId: 'S-001', pin: '0000' });
+      if (stp.d.staff[0].fail > f0) { tried++; const d = (T.now - t0) / 864e5; [1, 7, 30].forEach((x) => { if (d <= x) cnt[x]++; }); }   // 連錯次數有增加＝這一次真的比對了密碼（等待中被擋的不會增加）
+      if (r.until) nextAt = r.until; else if (r.code === 'BAD_PIN') nextAt = T.now; else break;      // 第 1、2 次錯沒有等待；第 3 次錯起 r.until＝要等到哪
+    }
+    eq('①實跑登入流程：單一帳號 1 天／7 天／30 天內真的被比對密碼的次數＝13／19／42', [cnt[1], cnt[7], cnt[30]], [13, 19, 42]);
+    ok('①實跑：30 天內 ≤ 45 次', cnt[30] <= 45);
+    T.now = t0; const stq = memStore([withPin('S-001', '測甲', 'mala', '2580')]), svq = makeService_(L, stq, FILES, A, clock);
+    for (let i = 0; i < 14; i++) { const r = svq.call('login', { staffId: 'S-001', pin: '0000' }); if (r.until) T.now = r.until; }
+    const r15 = svq.call('login', { staffId: 'S-001', pin: '0000' });
+    eq('①第 14 次錯：等 24 小時、訊息寫「24 小時」（不是 1440 分鐘）', [r15.code, r15.until - T.now, /等 24 小時後/.test(r15.message)], ['WAIT', 24 * 60 * MIN, true]);
+    T.now = r15.until - 1; eq('①24 小時等待中（差 1 毫秒）輸入正確密碼仍不放行', svq.call('login', { staffId: 'S-001', pin: '2580' }).code, 'WAIT');
+    T.now = r15.until; const rk = svq.call('login', { staffId: 'S-001', pin: '2580' });
+    eq('①24 小時等完輸入正確密碼可登入、連錯次數與等待歸零', [rk.ok, stq.d.staff[0].fail, stq.d.staff[0].lockUntil], [true, 0, 0]);
+    const r13 = (() => { T.now = t0; const s2 = memStore([withPin('S-001', '測甲', 'mala', '2580')]), v2 = makeService_(L, s2, FILES, A, clock); let r; for (let i = 0; i < 13; i++) { r = v2.call('login', { staffId: 'S-001', pin: '0000' }); if (r.until) T.now = r.until; } return r; })();
+    eq('①一般人連錯 3、4、5 次仍只等 1、2、4 分鐘（不受上限影響）', [3, 4, 5].map((n) => L.staffWaitMs(n) / MIN), [1, 2, 4]);
+    eq('①第 13 次錯：等 1024 分鐘（訊息「17 小時 4 分鐘」）', /等 17 小時 4 分鐘後/.test(r13.message), true);
+  }
 }
 
 // ======================================================================
@@ -274,6 +304,26 @@ const adminTok = () => A.makeAdminToken('SECRET', 1, T.now + 3600e3);
   blockedCase('空名單（rows 是空的）', { rows: [], errors: [], sources: ['gf'], counts: {} }, /空的/);
   blockedCase('有來源讀到、卻回空名單', { rows: [], errors: [], sources: ['gf', 'cf'], counts: {} }, /空的/);
   blockedCase('兩個來源其中一個回空（另一個正常）', { rows: rowsFor([0, 1]), errors: [], sources: ['gf', 'cf'], counts: {} }, /cf.*空名單/);
+  // 第 2 輪（審查）：缺欄訊息要寫明來源與欄名；任一來源在職 0 人＝整批不停用
+  blockedCase('名冊缺 line_user_id 欄（訊息寫明哪個來源、缺哪一欄，不再說成「讀取失敗」）', { rows: rowsFor([0, 1]), errors: ['甲店：名冊沒有 line_user_id 欄，這家店的 LINE 綁定先不更新'], sources: ['gf'], counts: {} }, /甲店：名冊沒有 line_user_id 欄/);
+  { got = { rows: rowsFor([0, 1]), errors: ['甲店：名冊沒有 line_user_id 欄，這家店的 LINE 綁定先不更新'], sources: ['gf'], counts: {} };
+    const x = run({ clockOffboard: true }), r = x.sync(); ok('⑤缺欄訊息不含「讀取失敗」四個字（那是另一種問題）', !/讀取失敗/.test(r.data.offboardBlocked), r.data.offboardBlocked); }
+  blockedCase('兩種來源問題並存（缺欄＋讀取失敗）→ 兩項都寫出來', { rows: rowsFor([0, 1]), errors: ['甲店：名冊沒有 line_user_id 欄，這家店的 LINE 綁定先不更新', '乙店：讀取失敗，請確認打卡試算表還在、名單分頁叫 roster'], sources: ['gf'], counts: {} }, /甲店：名冊沒有 line_user_id 欄.*乙店：讀取失敗/);
+  // 小店整店變成不在職：上限算全體（30＋3 人→5），修正前 3 人會被一次停用；現在「cf 來源在職 0 人」整批不動
+  { const small = () => { const x = run({ clockOffboard: true }); ['A', 'B', 'C'].forEach((c, i) => x.st.d.staff.push(withPin('S-90' + i, '測小' + c, 'mala', '2580', { src: 'cf:K' + i, store: '小店' }))); return x; };
+    const cfRows = (act) => ['A', 'B', 'C'].map((c, i) => ({ src: 'cf', unit: 'mala', empId: 'K' + i, name: '測小' + c, active: act, lineHash: '' }));
+    got = { rows: rowsFor([]).concat(cfRows(false)), errors: [], sources: ['gf', 'cf'], counts: {} };
+    const sm = small(), rs = sm.sync();
+    eq('⑤保護：小店整店（3 人）全變不在職、全體在職 33 人（上限 5）→ cf 在職 0 人，整批一個都不停用', [rs.ok, rs.data.removed, sm.active(), /cf 的在職人數是 0/.test(rs.data.offboardBlocked)], [true, [], N + 3, true]);
+    ok('⑤保護：在職 0 人被擋時，另一個正常來源（gf）有人離職也不停（整批不動）', (() => { got = { rows: rowsFor([0]).concat(cfRows(false)), errors: [], sources: ['gf', 'cf'], counts: {} }; const y = small(), ry = y.sync(); return ry.data.removed.length === 0 && y.active() === N + 3; })());
+    // 對照：同一份資料，小店還有 1 人在職（不是 0）時，離職的 2 人照常停用（保護只針對「在職 0 人」）
+    got = { rows: rowsFor([]).concat(cfRows(false).slice(0, 2), [Object.assign(cfRows(true)[2])]), errors: [], sources: ['gf', 'cf'], counts: {} };
+    const sm2 = small(), rs2 = sm2.sync();
+    eq('⑤小店還有 1 人在職：離職的 2 人照常停用', [rs2.data.removed, rs2.data.offboardBlocked], [['S-900', 'S-901'], '']);
+    // offboardPlan 直接驗：在職 0 人的來源
+    const pl = L.offboardPlan([{ id: 'S-1', active: true, src: 'gf:E1' }, { id: 'S-2', active: true, src: 'gf:E2' }].concat(Array.from({ length: 20 }, (_, i) => ({ id: 'S-x' + i, active: true, src: '' }))), { rows: [{ src: 'gf', empId: 'E1', active: false }, { src: 'gf', empId: 'E2', active: false }], sources: ['gf'], errors: [] });
+    eq('⑤offboardPlan：唯一來源在職 0 人→blocked、ids 空', [pl.ids, /gf 的在職人數是 0/.test(pl.blocked)], [[], true]);
+  }
   eq('⑤保護：格式不符（沒有 sources）→ offboardPlan 擋下', [L.offboardPlan([{ id: 'S-1', active: true, src: 'gf:E1' }], { rows: [{ src: 'gf', empId: 'E1', active: false }] }).blocked.length > 0, L.offboardPlan([{ id: 'S-1', active: true, src: 'gf:E1' }], null).blocked.length > 0], [true, true]);
   blockedCase('異常多人（一次 6 人，上限 5）', { rows: rowsFor([0, 1, 2, 3, 4, 5]), errors: [], sources: ['gf'], counts: {} }, /超過上限 5 人/);
   // 剛好等於上限放行

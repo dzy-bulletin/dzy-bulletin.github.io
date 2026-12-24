@@ -71,7 +71,7 @@ function makeService_(L, store, files, auth, clock, clockSrc, lineVerify, opts) 
   }
   // 「等待中」＝密碼連錯太多次、現在還在等（2026-12-24 起取代「鎖死」；等完就不是了）。舊規則鎖住的帳號（沒有 lockUntil）不算
   function isWaiting(s) { return (Number(s.lockUntil) || 0) > clock.nowMs(); }
-  function waitText(ms) { var m = Math.max(1, Math.ceil(ms / 60000)); return m + ' 分鐘'; }
+  function waitText(ms) { var m = Math.max(1, Math.ceil(ms / 60000)); if (m < 60) return m + ' 分鐘'; var h = Math.floor(m / 60), r = m % 60; return h + ' 小時' + (r ? ' ' + r + ' 分鐘' : ''); }   // 上限 24 小時（STAFF_WAIT_MAX_MS），超過 1 小時改用「X 小時 Y 分鐘」
   function adminRow(s) {
     return { id: s.id, name: s.name, unit: s.unit, store: s.store || '', hasPin: !!s.pinHash, locked: isWaiting(s), codeExp: s.pinHash ? '' : codeExp(s) };
   }

@@ -4,6 +4,11 @@
  *
  *   node e2e/fv1223/dd_bulletin.js
  *   DD_SEED=12345 node e2e/fv1223/dd_bulletin.js
+ *   DD_TODAY=2027-01-15 node e2e/fv1223/dd_bulletin.js   （固定「伺服器的今天」；預設 2026-12-24；DD_TODAY=real 用真實日期）
+ *
+ * 為什麼要固定日期：公告日期都是相對「今天」算的，歷史區又依「月份」分組，所以檢查的項數會隨執行當天落在月初或月底而不同
+ * （同一個種子在不同日子項數可能不一樣）。固定日期後，同一個種子在任何一天跑的項數與結果都一樣。固定的方法：
+ * 起來後用測試入口 /__clock 把伺服器時鐘撥到 DD_TODAY（以整天為單位），之後所有「日期往後跳」都在這個基準上加。
  *
  * 在暫存資料夾起真的伺服器程式（server/index.js 的 makeApp，E2E 模式＝假橋接、不連 Google／LINE／管理系統），
  * 隨機產生同仁（六種單位、墨竹亭分門市、總監級、同名）與公告（單位組合、排定／上架中／到期／手動下架、置頂、附件），
@@ -20,6 +25,9 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const SEED = Number(process.env.DD_SEED) || Math.floor(Math.random() * 1e9) + 1;
 function mulberry32(a) { return function () { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
 const rnd = mulberry32(SEED);
+const DD_TODAY = process.env.DD_TODAY || '2026-12-24';
+if (DD_TODAY !== 'real' && !/^\d{4}-\d\d-\d\d$/.test(DD_TODAY)) { console.error('DD_TODAY 要寫 YYYY-MM-DD 或 real'); process.exit(2); }
+let CLOCK_BASE = 0;   // 伺服器時鐘相對真實時間撥了幾天（main 開頭設定）
 const ri = (a, b) => a + Math.floor(rnd() * (b - a + 1));
 const pick = (arr) => arr[Math.floor(rnd() * arr.length)];
 const chance = (p) => rnd() < p;
@@ -152,6 +160,11 @@ async function main() {
   origLog(`種子 DD_SEED=${SEED}　同仁 ${staff.length} 人　埠 ${server.address().port}　資料夾 ${DATA}`);
   let r = await post('/__seed', { staff: staff.map((s) => ({ id: s.id, name: s.name, unit: s.unit, store: s.store, pin: s.pin, seeAll: s.seeAll || undefined, dzy: s.dzy, lineUid: s.lineUid })), posts: [], reads: [], adminPass: ADMIN_PASS, clock: [] });
   check('帶入同仁', r.ok, JSON.stringify(r));
+  {            // 固定伺服器的今天（見檔頭說明）：先問真實的今天，算出差幾天，之後 /__clock 一律加上這個基準
+    const real = (await post('/__clock', { offDays: 0 })).data.today;
+    if (DD_TODAY !== 'real') { CLOCK_BASE = Math.round((Date.parse(DD_TODAY + 'T00:00:00Z') - Date.parse(real + 'T00:00:00Z')) / 864e5); await post('/__clock', { offDays: CLOCK_BASE }); }
+    origLog(`伺服器今天：${(await post('/__clock', { offDays: CLOCK_BASE })).data.today}（真實 ${real}；DD_TODAY=${DD_TODAY}；基準 ${CLOCK_BASE} 天）`);
+  }
   r = await api('adminLogin', { pass: ADMIN_PASS });
   check('主管登入', r.ok, JSON.stringify(r).slice(0, 200));
   let atoken = r.data.atoken; model.today = r.data.data.today;
@@ -282,7 +295,7 @@ async function main() {
 
   // --- 日期往後跳：今天到期的隔天下架、排定的自動上架、下架後不能簽 ---
   for (const jump of [1, ri(2, 5), 12]) {
-    const c = await post('/__clock', { offDays: jump });
+    const c = await post('/__clock', { offDays: CLOCK_BASE + jump });
     model.today = c.data.today;
     atoken = (await api('adminLogin', { pass: ADMIN_PASS })).data.atoken;   // 主管憑證有效期有限，跳日後重新登入
     eq(`日期跳 ${jump} 天：伺服器的今天`, model.today, addDays(T, jump));
@@ -291,11 +304,11 @@ async function main() {
     const s = gone && staff.find((x) => x.active && canSee(x, gone) && mustSign(x, gone) && !readsOf(gone.id).some((y) => y.staffId === x.id));
     if (s) eq(`跳 ${jump} 天後：到期的公告不能再簽`, (await api('ack', { token: s.token, postId: gone.id, sig: SIG })).code, 'BAD_REQ');
     const newly = model.posts.find((p) => stateOf(p, model.today).state === 'on' && p.publishOn > T);
-    const s2 = newly && staff.find((x) => x.active && canSee(x, newly) && mustSign(x, newly));
+    const s2 = newly && staff.find((x) => x.active && canSee(x, newly) && mustSign(x, newly) && !readsOf(newly.id).some((y) => y.staffId === x.id));   // 要挑「還沒簽過這則」的人：第 1 跳簽過的人，第 2 跳不能再簽（ALREADY），那是測試自己的缺陷
     if (s2) { const a = await api('ack', { token: s2.token, postId: newly.id, sig: SIG }); check(`跳 ${jump} 天後：排定的公告上架後可以簽`, a.ok, JSON.stringify(a)); if (a.ok) model.reads.push({ postId: newly.id, staffId: s2.id, name: s2.name, unit: s2.unit }); }
   }
   await compareAll('最終', atoken);
-  await post('/__clock', { offDays: 0 }); model.today = T;
+  await post('/__clock', { offDays: CLOCK_BASE }); model.today = T;
 
   // --- 打卡名單同步（舊模式）：新人加入、離職者只列出 ---
   {
@@ -375,14 +388,14 @@ async function main() {
     const wr = []; for (let i = 0; i < 3; i++) { const x = await api('login', { staffId: victim.id, pin: wrongPin }); wr.push(x.code); }
     eq('B7 連輸 3 次：前兩次 BAD_PIN、第 3 次 WAIT（等待，不鎖死）', wr, ['BAD_PIN', 'BAD_PIN', 'WAIT']);
     const lk = await api('login', { staffId: victim.id, pin: victim.pin });
-    eq('B7 等待中連正確密碼也不放行', [lk.ok, lk.code, lk.until > Date.now()], [false, 'WAIT', true]);
+    eq('B7 等待中連正確密碼也不放行', [lk.ok, lk.code, lk.until > Date.now() + CLOCK_BASE * 864e5], [false, 'WAIT', true]);
     eq('B7 別的同仁不受影響', (await api('login', { staffId: other.id, pin: other.pin })).ok, true);
     eq('B7 名單標示等待中', (await api('roster', {})).data.find((x) => x.id === victim.id).locked, true);
-    await post('/__clock', { offDays: 1 });
+    await post('/__clock', { offDays: CLOCK_BASE + 1 });
     const after = await api('login', { staffId: victim.id, pin: victim.pin });
     eq('B7 等完（時鐘往後一天）輸入正確密碼可登入', after.ok, true);
     eq('B7 登入成功後連錯次數歸零（再錯一次是 BAD_PIN）', (await api('login', { staffId: victim.id, pin: wrongPin })).code, 'BAD_PIN');
-    await post('/__clock', { offDays: 0 });
+    await post('/__clock', { offDays: CLOCK_BASE });
   }
 
   await new Promise((r) => server.close(r));

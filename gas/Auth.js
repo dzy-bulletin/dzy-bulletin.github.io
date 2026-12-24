@@ -53,7 +53,7 @@ function makeAuth_(c, rules) {
   // C14 同仁登入（2026-12-24 改成「等待、不鎖死」）：row = {pinHash, salt, fail, lockUntil}；回傳 {ok, code, fail, lockUntil, until, left}。
   //   fail＝連續輸錯次數、lockUntil＝等到什麼時候（毫秒，0＝沒在等）；兩個都是要寫回的新值。
   //   等待中（lockUntil > now）：一律回 WAIT，不比對密碼（連正確的也不放行）、不累計、不延長——這樣猜的人拿不到「對／錯」的回饋，等待也不能被拖長。
-  //   沒在等：對→歸零放行；錯→fail+1，達 STAFF_MAX_FAIL 次起開始等（staffWaitMs：1 分鐘起、每多錯一次加倍、上限 15 分鐘）。
+  //   沒在等：對→歸零放行；錯→fail+1，達 STAFF_MAX_FAIL 次起開始等（staffWaitMs：1 分鐘起、每多錯一次加倍、上限 24 小時）。
   //   舊規則鎖住的帳號（fail ≥ 3、lockUntil 沒有）：視為等完了，輸入正確密碼就能登入；再輸錯照新規則等（fail 已是 3，下一次錯就等 2 分鐘）
   function staffLogin(row, pin, nowMs) {
     var now = Number(nowMs) || Date.now();

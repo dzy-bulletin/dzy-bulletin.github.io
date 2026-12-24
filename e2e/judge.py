@@ -120,7 +120,7 @@ async def main(base, brk):
             await q('#pv').fill('1111'); await q('#pfGo').click(); await wait(300)
         check('A14 輸錯顯示剩餘次數', '還可以試 1 次' in await txt('#pfErr'))
         await q('#pv').fill('1111'); await q('#pfGo').click(); await wait(300)
-        check('A15 連錯 3 次進入等待（不鎖死）並顯示請等幾分鐘', '等' in await txt('#pfErr') and '分鐘' in await txt('#pfErr') and await count('#pv') == 1, await txt('#pfErr'))   # 2026-12-24 起
+        check('A15 連錯 3 次進入等待（不鎖死）並顯示請等幾分鐘', '等' in await txt('#pfErr') and ('分鐘' in await txt('#pfErr') or '小時' in await txt('#pfErr')) and await count('#pv') == 1, await txt('#pfErr'))   # 2026-12-24 起
         await q('#pfBack').click(); await wait()
         lockname = await pg.locator('[data-pick="S-013"]').inner_text()
         check('A16 名單標出等待中', '🔒' in lockname, lockname)
