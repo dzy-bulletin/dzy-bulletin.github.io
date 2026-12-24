@@ -3,11 +3,11 @@
 'use strict';
 
 var SHEETS_ = {
-  posts: { name: '公告', cols: ['id', 'title', 'body', 'units', 'publishOn', 'expiresOn', 'pinned', 'published', 'offOn', 'files', 'createdAt', 'updatedAt'],
-    head: ['id', '標題', '內容', '單位', '上架日', '到期日', '置頂', '上架中', '手動下架日', '附件', '建立時間', '最後修改時間'] },
+  posts: { name: '公告', cols: ['id', 'title', 'body', 'units', 'publishOn', 'expiresOn', 'pinned', 'published', 'offOn', 'files', 'createdAt', 'updatedAt', 'contentAt'],
+    head: ['id', '標題', '內容', '單位', '上架日', '到期日', '置頂', '上架中', '手動下架日', '附件', '建立時間', '最後修改時間', '內容最後修改時間（2026-12-24）'] },
   // lineHash（2026-10-09，LINE 自動登入）、dzy（管理系統 emp_no，同仁名單改讀管理系統）：欄位只能加在最後、不可重排；沒有這一欄的舊表讀到空字串（write 會自動補表頭）
-  staff: { name: '同仁', cols: ['id', 'name', 'unit', 'pinHash', 'salt', 'pinVer', 'fail', 'active', 'createdAt', 'deletedAt', 'src', 'store', 'lineHash', 'dzy', 'act'],
-    head: ['id', '姓名', '單位', '密碼雜湊', 'salt', '密碼版本', '連續錯誤次數', '在職', '建立時間', '刪除時間', '來源（打卡系統）', '門市', 'LINE 綁定（雜湊）', '管理系統編號（dzy）', '啟用碼（雜湊，2026-10-14）'] },
+  staff: { name: '同仁', cols: ['id', 'name', 'unit', 'pinHash', 'salt', 'pinVer', 'fail', 'active', 'createdAt', 'deletedAt', 'src', 'store', 'lineHash', 'dzy', 'act', 'lockUntil', 'offBy'],
+    head: ['id', '姓名', '單位', '密碼雜湊', 'salt', '密碼版本', '連續錯誤次數', '在職', '建立時間', '刪除時間', '來源（打卡系統）', '門市', 'LINE 綁定（雜湊）', '管理系統編號（dzy）', '啟用碼（雜湊，2026-10-14）', '等待到（毫秒，2026-12-24）', '停用原因（clock＝打卡同步自動停用）'] },
   // 名單快照欄位定義（寫在獨立的公開名單試算表，見 snapBook_；setup 不在主試算表建這個分頁）
   // 2026-10-14 拿掉 hasPin（公開名單看不出誰沒設密碼）；前端 parseCsv 表頭不符就退回後端 roster
   snap: { name: '名單快照', cols: ['id', 'name', 'unit', 'store', 'locked'], head: ['id', 'name', 'unit', 'store', 'locked'] },
@@ -70,7 +70,7 @@ function snapBook_() {
 function writeSnap_(staffRows) {
   var def = SHEETS_.snap, bk = snapBook_(), sh = bk.getSheetByName(def.name) || bk.insertSheet(def.name);
   var rows = [def.head].concat(staffRows.filter(function (r) { return r.id && bool_(r.active); }).map(function (r) {
-    return [r.id, DZYB.maskName(r.name), r.unit, r.store || '', (Number(r.fail) || 0) >= DZYB.STAFF_MAX_FAIL ? 'Y' : ''];
+    return [r.id, DZYB.maskName(r.name), r.unit, r.store || '', (Number(r.lockUntil) || 0) > Date.now() ? 'Y' : ''];
   }));
   if (rows.length > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), rows.length - sh.getMaxRows() + 50);
   sh.getRange(1, 1, rows.length, def.cols.length).setNumberFormat('@').setValues(rows);           // 先覆寫再清尾端，不留空快照空窗
@@ -186,17 +186,17 @@ function makeStore_(files) {
     var fl = []; try { fl = JSON.parse(r.files || '[]'); } catch (e) { fl = []; }
     return { id: r.id, title: r.title, body: r.body, units: DZYB.normUnits(r.units.split(',')), publishOn: r.publishOn,
       expiresOn: r.expiresOn, pinned: bool_(r.pinned), published: bool_(r.published), offOn: r.offOn, files: fl,
-      createdAt: r.createdAt, updatedAt: r.updatedAt };
+      createdAt: r.createdAt, updatedAt: r.updatedAt, contentAt: r.contentAt || '' };
   }
   function fromPost(p) {
     return { id: p.id, title: p.title, body: p.body, units: (p.units || []).join(','), publishOn: p.publishOn, expiresOn: p.expiresOn || '',
       pinned: p.pinned ? 'TRUE' : 'FALSE', published: p.published ? 'TRUE' : 'FALSE', offOn: p.offOn || '',
-      files: JSON.stringify(p.files || []), createdAt: p.createdAt || '', updatedAt: p.updatedAt || '' };
+      files: JSON.stringify(p.files || []), createdAt: p.createdAt || '', updatedAt: p.updatedAt || '', contentAt: p.contentAt || '' };
   }
   function toStaff(r) {
     return { id: r.id, name: r.name, unit: r.unit, pinHash: r.pinHash, salt: r.salt, pinVer: Number(r.pinVer) || 0,
-      fail: Number(r.fail) || 0, active: bool_(r.active), createdAt: r.createdAt, deletedAt: r.deletedAt, src: r.src || '', store: r.store || '',
-      lineHash: r.lineHash || '', act: r.act || '' };
+      fail: Number(r.fail) || 0, lockUntil: Number(r.lockUntil) || 0, active: bool_(r.active), createdAt: r.createdAt, deletedAt: r.deletedAt, src: r.src || '', store: r.store || '',
+      lineHash: r.lineHash || '', act: r.act || '', offBy: r.offBy || '' };
   }
 
   return {

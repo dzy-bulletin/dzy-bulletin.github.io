@@ -81,6 +81,9 @@ function config(env) {
     // 管理通行碼登入（adminLogin／A 種憑證）：2026-11-18 起停用，正式機預設關（Eason 指示：公告管理只走管理系統 dzyAdminLogin）。
     // 緊急退回：server/.env 加 ADMIN_PASSCODE_LOGIN=1 並重啟，或在資料夾建空檔 ADMIN_PASSCODE_ON（不用重啟，下一個請求就生效）。
     // E2E 測試模式（絕不會與正式機並存）沒設時預設開，整套測試才登得進設定頁；要測停用狀態就明確設 ADMIN_PASSCODE_LOGIN=0
+    // 打卡同步時自動停用打卡已離職者（2026-12-24，預設關）：CLOCK_AUTO_OFFBOARD=1 才開，只影響 syncClock（STAFF_SOURCE=clock 時的名單來源）；
+    // STAFF_SOURCE=dzy 的名單同步（server/staff-dzy.js）本來就會停用離職者，不受這個開關影響。第一次打開前先跑 node server/offboard-check.js
+    CLOCK_OFFBOARD: String(env.CLOCK_AUTO_OFFBOARD || '').trim() === '1',
     ADMIN_PASSCODE: env.ADMIN_PASSCODE_LOGIN !== undefined ? String(env.ADMIN_PASSCODE_LOGIN).trim() === '1' : E2E
   };
 }
@@ -246,7 +249,7 @@ function makeApp(cfg) {
     for (let round = 0; round < 3; round++) {
       pre.need = null; pre.revoke = [];
       const sh = shims(pre);
-      const svc = makeService_(L, store, sh.files, auth, clock, sh.clockSrc, sh.lineVerify, { staffSource: staffSource(), dzyRedeem: sh.dzyRedeem, adminPasscode: passcodeOn() });
+      const svc = makeService_(L, store, sh.files, auth, clock, sh.clockSrc, sh.lineVerify, { staffSource: staffSource(), dzyRedeem: sh.dzyRedeem, adminPasscode: passcodeOn(), clockOffboard: cfg.CLOCK_OFFBOARD });
       const out = WRITE.has(action)
         ? store.tx(() => { if (frozen()) return MOVED; store.purgeReqs(Date.now()); return svc.call(action, structuredClone(q)); })
         : svc.call(action, structuredClone(q));
@@ -363,7 +366,7 @@ function makeApp(cfg) {
   function seed(d) {
     const staff = d.staff.map((x) => {
       const salt = x.pin ? auth.newSalt() : '';
-      return { id: x.id, name: x.name, unit: x.unit, salt, pinHash: x.pin ? auth.hashPin(salt, x.pin) : '', pinVer: 1, fail: x.fail || 0,
+      return { id: x.id, name: x.name, unit: x.unit, salt, pinHash: x.pin ? auth.hashPin(salt, x.pin) : '', pinVer: 1, fail: x.fail || 0, lockUntil: x.lockUntil || 0,
         active: true, createdAt: '2026-01-01T00:00:00.000Z', deletedAt: '', src: x.src || '', store: x.store || '',
         lineHash: x.lineUid ? auth.lineHash(x.lineUid) : '', dzy: x.dzy || '',
         act: x.code ? (() => { const s2 = auth.newSalt(); return '4102444800000.' + s2 + '.' + auth.hashPin(s2, x.code) + '.0'; })() : '' };   // 帶入的 code＝還沒用的啟用碼

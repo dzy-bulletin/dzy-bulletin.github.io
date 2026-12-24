@@ -66,7 +66,7 @@ def make(seed, today):
         s['pin'] = None
         s['code'] = '%06d' % rng.randint(0, 999999)   # 主管已產生、還沒用的啟用碼（2026-10-14 起第一次設密碼要有碼）
     lockable = [s for s in staff if s['pin'] and s['unit'] in UNITS and s['id'] not in firsts.values()] or [s for s in staff if s['pin'] and s['unit'] in UNITS]
-    rng.choice(lockable)['fail'] = 3
+    _lk = rng.choice(lockable); _lk['fail'] = 3; _lk['lockUntil'] = 4102444800000   # 2026-12-24 起連錯 3 次是「等待」不是鎖死：要有 lockUntil（到 2100 年）才是等待中
 
     # 公告：四種狀態都要出現；單位組合含「全部」
     posts, pid = [], 0

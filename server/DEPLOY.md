@@ -914,3 +914,16 @@ echo "更新程式：$OLD → $NEW（$(date '+%F %T')）" >> "$DATA/logs/deploy-
 9. **回退（rollback）**：`node server/staff-dzy.js rollback`，然後 `server/.env` 的 `STAFF_SOURCE` 改回 `clock`（或刪掉）並重啟。rollback 會：把搬家前快照裡每位同仁的姓名／單位／門市／在職／src 恢復成搬家前（**保留現有密碼**，不救回舊密碼）、快照之後新增的同仁保留、清掉「已搬家」「可切換」兩個旗標、**全部**同仁 pinVer+1（所有已登入的手機重新登入）。沒有快照就拒絕、什麼都不動。要再切換得重新 `migrate --apply` 並重新雙跑 7 天。
 - 安全閥：管理系統回空名單、連不上、一輪要停用超過 max(3, 20%) 的人 → 整輪不動（`--allow-mass` 確認過才放行）。
 - 拆舊（雙跑滿 7 天且切換穩定後）：移除 `CLOCK_PRIMARY_`、`syncClock`、`resolveClockRows` 與按鈕程式——這一版**沒有刪**，保留回退。
+
+
+## 附錄 E：2026-12-24 佈告欄五件修正上線（v0.8.8，fx1223-bul）
+
+前提：先看 PR 說明的「替主管做的決定」。**資料庫結構完全沒改**（同仁、公告本來就是 JSON，新欄位只是多一個鍵）；Apps Script 試算表只在最後加欄（`gas/Store.js`），**GAS 這次不必 `clasp push`**（Mac mini 是正本；GAS 只在回退到 GAS 時才用）。
+
+上線（由大腦／Eason 做；工程師不部署）：
+1. 前端（GitHub Pages）與後端同一版（v0.8.8）：合併後 `~/dzy-minikit/kit/bin/update-all.sh --dry-run` → 拿掉 `--dry-run`；佈告欄後端要 sudo 重啟（`ssh -t mini 'sudo launchctl kickstart -k system/<佈告欄 label>'`，label 見 `~/dzy-minikit/docs/updater/restart.md` 第 3 節）。重啟後用 `curl -s http://127.0.0.1:8793/health` 確認 `v`＝0.8.8、`ok:true`。
+2. **第①②③④件上線即生效**（沒有開關）。①舊規則已鎖住的帳號上線後視同等完了，輸入正確密碼就能登入。
+3. **第⑤件預設關**（`CLOCK_AUTO_OFFBOARD` 沒設）。**第一次打開前**先在 mini 跑 `node server/offboard-check.js`（只讀、不寫、不印姓名），把「會停用幾人／被擋的原因」給主管看；主管同意才用 `~/dzy-minikit/kit/bin/env-set.sh` 在佈告欄的 `.env` 加 `CLOCK_AUTO_OFFBOARD=1`（一般設定，非金鑰）並重啟。目前正式機若是 `STAFF_SOURCE=dzy`，這個開關不適用，檢查指令會直接告訴你改跑 `node server/staff-dzy.js sync --dry-run`。
+4. 關閉第⑤件：刪掉那一行再重啟即可；已被停用的人（`offBy='clock'`）仍是停用，下次打卡同步時若打卡名單又在職會自動回任。
+
+退回（回到 v0.8.7）：照附錄 B 的退回步驟換回舊版程式並重啟。資料相容（`test/bul-fix.test.js` 的「舊版程式能照開新庫」實跑過）：舊版讀得開新庫、編輯公告時 `contentAt` 原樣保留。**唯一差別**：退回當下「正在等待」或連錯過 3 次還沒成功登入的帳號，舊版會把它當成舊式鎖定（`fail`≥3），要管理者在「同仁名單」按「重設密碼」才能解；其他帳號不受影響。被第⑤件停用的人在舊版仍是已停用。

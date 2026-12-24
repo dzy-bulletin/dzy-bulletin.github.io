@@ -69,7 +69,7 @@ const clock = { nowMs: () => Date.now(), today: () => '2026-10-09' };
 const verifyTEST = { verify: (t) => { const m = /^TEST:(.+)$/.exec(t); return m ? m[1] : null; } };
 { const H3 = A.lineHash('U3');
   const st = memStore([S0('S-001', '測試一', 'mala', { src: 'gf:A1' }), S0('S-002', '測試二', 'mala', { src: 'gf:A2', lineHash: H2, pinHash: A.hashPin('y', '1357'), salt: 'y', pinVer: 1 }), S0('S-003', '測試三', 'cf'),
-    S0('S-004', '測試四', 'mzt', { pinHash: A.hashPin('x', '2580'), salt: 'x', pinVer: 2, fail: 3 }),
+    S0('S-004', '測試四', 'mzt', { pinHash: A.hashPin('x', '2580'), salt: 'x', pinVer: 2, fail: 3, lockUntil: 4102444800000 }),
     S0('S-005', '測試五', 'mala', { src: 'gf:A5', lineHash: H3, pinVer: 4 }), S0('S-006', '測試六', 'mzt', { src: 'js:J6', lineHash: H3, pinVer: 7 })]);
   const rows = [{ src: 'gf', unit: 'mala', empId: 'A1', name: '測試一', active: true, lineHash: H1 }, { src: 'gf', unit: 'mala', empId: 'A2', name: '測試二', active: false, lineHash: H2 },
     { src: 'gf', unit: 'mala', empId: 'A9', name: '測試九', active: true, lineHash: '' }, { src: 'cf', unit: 'cf', empId: 'C3', name: '測試三', active: true, lineHash: H2 },
@@ -109,7 +109,7 @@ const verifyTEST = { verify: (t) => { const m = /^TEST:(.+)$/.exec(t); return m 
   by('S-004').lineHash = A.lineHash('U4');
   const locked = sv.call('lineLogin', { idToken: 'TEST:U4' });
   eq('lineLogin：密碼被鎖的人也能用 LINE 登入，鎖定狀態不變', [locked.ok, by('S-004').fail, sv.call('board', { token: locked.data.token }).ok], [true, 3, true]);
-  eq('lineLogin：PIN 登入仍然鎖住', sv.call('login', { staffId: 'S-004', pin: '2580' }).code, 'LOCKED');
+  eq('lineLogin：PIN 登入仍然鎖住', sv.call('login', { staffId: 'S-004', pin: '2580' }).code, 'WAIT');
   // 重設密碼（pinVer+1）→ LINE 發的憑證也失效
   sv.call('staffResetPin', { atoken: at, staffId: 'S-004' });
   eq('lineLogin 憑證：重設密碼後失效', sv.call('board', { token: locked.data.token }).code, 'AUTH');
@@ -214,7 +214,7 @@ const verifyTEST = { verify: (t) => { const m = /^TEST:(.+)$/.exec(t); return m 
   const s1 = fg.store().getStaff()[0];
   eq('GAS 舊同仁表（沒有 lineHash 欄）讀出 lineHash=""', [s1.id, s1.lineHash], ['S-001', '']);
   s1.lineHash = want; const st2 = fg.store(); st2.saveStaff(s1);
-  eq('GAS 寫入後加欄、補上表頭、lineHash 在第 13 欄、dzy 在第 14 欄、act 在第 15 欄（空白）', [sh.maxCols, sh.data[0][12], sh.data[1][12], sh.data[0][13], sh.data[1][13], sh.data[0][14], sh.data[1][14] || ''], [15, 'LINE 綁定（雜湊）', want, '管理系統編號（dzy）', '', '啟用碼（雜湊，2026-10-14）', '']);
+  eq('GAS 寫入後加欄、補上表頭、lineHash 在第 13 欄、dzy 在第 14 欄、act 在第 15 欄（空白）', [sh.maxCols, sh.data[0][12], sh.data[1][12], sh.data[0][13], sh.data[1][13], sh.data[0][14], sh.data[1][14] || ''], [17, 'LINE 綁定（雜湊）', want, '管理系統編號（dzy）', '', '啟用碼（雜湊，2026-10-14）', '']);
   fg.bumpGen();
   eq('GAS 讀回 lineHash', fg.store().getStaff()[0].lineHash, want);
   const mr = vm.runInContext('mirrorRows_', G)({ posts: [], staff: [{ id: 'S-001', name: '測試一', active: true, lineHash: want }], reads: [], log: [] }, (p) => p, {});
