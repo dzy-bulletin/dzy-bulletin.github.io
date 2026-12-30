@@ -2,11 +2,14 @@
 'use strict';
 var Admin = (function () {
   var L = DZYB, esc = UI.esc;
-  var a = { tab: 'posts', filter: 'on', data: null, expand: null, receipts: {}, rxBusy: {}, rxErr: {}, rxAt: {}, rxSeq: 0, loadSeq: 0, saving: false, edit: null, draft: null, up: null, files: [], upMsg: '', dirty: false, sync: null,
-    unsure: {}, seen: 0, reading: {}, lost: {}, lostNew: null, pend: null, savingId: '' };
+  // 以伺服器給的字串（公告編號、單位、錯誤代碼）當鍵的對照表一律不帶原型：叫 constructor、__proto__ 也只是普通的鍵
+  function map() { return Object.create(null); }
+  function own(table, key) { return Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined; }   // 查別人的固定對照表用
+  var a = { tab: 'posts', filter: 'on', data: null, expand: null, receipts: map(), rxBusy: map(), rxErr: map(), rxAt: map(), rxSeq: 0, loadSeq: 0, saving: false, edit: null, draft: null, up: null, files: [], upMsg: '', dirty: false, sync: null,
+    unsure: map(), seen: 0, reading: map(), lost: map(), lostNew: null, pend: null, savingId: '' };
 
   // 後端明確回絕＝確定沒有寫進去。其他失敗（逾時、斷線、回應讀不懂、SERVER）都算「結果不明」
-  var REFUSED = { AUTH: 1, BAD_REQ: 1, BAD_TYPE: 1, TOO_BIG: 1, NOT_FOUND: 1, FORBIDDEN: 1, BUSY: 1, MOVED: 1, BRIDGE: 1, BRIDGE_TIMEOUT: 1 };
+  var REFUSED = Object.assign(map(), { AUTH: 1, BAD_REQ: 1, BAD_TYPE: 1, TOO_BIG: 1, NOT_FOUND: 1, FORBIDDEN: 1, BUSY: 1, MOVED: 1, BRIDGE: 1, BRIDGE_TIMEOUT: 1 });
   // 畫面會用到的欄位逐一驗型別，不合格整份當讀取失敗、保留手上最後一份可用的（不合格的資料一旦進 a.data，之後每次重畫都可能丟例外）。
   // 後端一定給的欄位要有；後端可能不給的（下架日以外的日期、大小、人數…）可以缺，給了型別就要對。欄位對照 gas/Store.js、gas/Service.js 寫出的形狀
   function str(v) { return typeof v === 'string'; }
@@ -173,7 +176,7 @@ var Admin = (function () {
   loadLost();
 
   // 回條作廢。rxBusy 記的是「在等哪一號請求」，清掉或換號後，舊請求回來對不上就不收
-  function dropReceipts() { a.receipts = {}; a.rxBusy = {}; a.rxErr = {}; }
+  function dropReceipts() { a.receipts = map(); a.rxBusy = map(); a.rxErr = map(); }
   function forgetReceipts(id) { delete a.receipts[id]; delete a.rxBusy[id]; delete a.rxErr[id]; }   // 重新點開某一則：下一次 render 一定重抓
   // 清單資料換新：手上的回條一律作廢（開著的那則由 render → needReceipts 重抓）
   function setData(data) { a.data = data; a.old = false; dropReceipts(); }
@@ -185,13 +188,13 @@ var Admin = (function () {
     if (a.tab !== 'posts' || !id || a.receipts[id] || a.rxBusy[id] || a.rxErr[id]) return;
     var p = a.data.posts.filter(function (x) { return x.id === id; })[0];
     if (!p || p.status.state === 'plan' || p.status.state !== a.filter) return;
-    var seq = a.rxBusy[id] = ++a.rxSeq;
+    var seq = a.rxBusy[id] = ++a.rxSeq, sent = stamp();   // 時效從送出請求起算：回應在路上拖多久，都不會讓名單顯得比實際新
     API.admin('receipts', { postId: id }).then(function (r) {
       if (a.rxBusy[id] !== seq) return;
       delete a.rxBusy[id];
       if (r.ok && !goodRows(r.data)) r = { ok: false, code: 'BAD_DATA', message: '回條資料不完整' };
       if (r.ok) {
-        a.receipts[id] = r.data.rows; a.rxAt[id] = stamp();
+        a.receipts[id] = r.data.rows; a.rxAt[id] = sent;
         // 清單那一列的「已讀 N／M」改用同一份回條算（算法同後端），才不會跟下面的名單對不上
         var tg = r.data.rows.filter(function (x) { return x.inTarget !== false; });
         p.targetCount = tg.length; p.readCount = tg.filter(function (x) { return x.read; }).length;
@@ -296,6 +299,8 @@ var Admin = (function () {
     if (safe && a.draft === safe.draft) a.files = safe.files.slice();
     a.old = true;                                                      // 手上的是舊資料：按「編輯」要先重讀，免得舊附件蓋掉新的
     if (a.data) { try { paint(); UI.toast('清單更新失敗'); return false; } catch (e) { console.error(e); } }
+    a.expand = null; a.filter = 'on';   // 同一份資料換個畫面狀態才丟（例如點開某一則）：收起面板、回預設分類再畫一次
+    if (a.data) { try { paint(); UI.toast('清單更新失敗'); return false; } catch (e) { console.error(e); } }
     a.data = null; a.safe = null;
     var s = UI.sheet('<div class="bar"><b>' + (a.embed ? title() : '設定') + '</b>' + (a.embed ? '' : '<button data-close>關閉</button>') + '</div><div class="body"><div class="errbox">清單更新失敗</div><button class="btn primary" id="adRetry">重試</button></div>', !!a.embed);
     s.querySelector('#adRetry').onclick = function () { load(); };
@@ -320,7 +325,7 @@ var Admin = (function () {
   }
 
   /* ---------- 公告管理 ---------- */
-  function tags(p) { return L.isAllUnits(p.units) ? '<span class="tag all">全部</span>' : p.units.map(function (u) { return '<span class="tag ' + u + '">' + L.UNIT_NAME[u] + '</span>'; }).join(' '); }
+  function tags(p) { return L.isAllUnits(p.units) ? '<span class="tag all">全部</span>' : p.units.map(function (u) { return '<span class="tag ' + u + '">' + own(L.UNIT_NAME, u) + '</span>'; }).join(' '); }
   function postsHTML() {
     var names = { on: '上架中', plan: '排定上架', off: '已下架' }, posts = a.data.posts;
     var cnt = function (k) { return posts.filter(function (p) { return p.status.state === k; }).length; };
@@ -349,7 +354,7 @@ var Admin = (function () {
   /* ---------- 嵌入管理系統：公告管理（2026-12-22 改外觀，只改畫面）----------
    * 一則一列（標題、對象、上架日、已讀 N／M＋小進度條），點一列在右邊（手機＝全螢幕）開面板：已讀回條／簽名、還沒讀的人依單位列出，
    * 下面才是編輯、置頂、下架（或重新上架）。每顆按鈕的 data-* 與動作（含確認視窗、送出的請求）都沿用上面 postsHTML 的那幾顆，只是搬進面板。 */
-  function unitText(p) { return L.isAllUnits(p.units) ? '全部' : p.units.map(function (u) { return L.UNIT_NAME[u]; }).join('、'); }
+  function unitText(p) { return L.isAllUnits(p.units) ? '全部' : p.units.map(function (u) { return own(L.UNIT_NAME, u); }).join('、'); }
   function embedPostsHTML() {
     var names = { on: '上架中', plan: '排定', off: '已下架' }, posts = a.data.posts;
     var cnt = function (k) { return posts.filter(function (p) { return p.status.state === k; }).length; };
@@ -405,7 +410,7 @@ var Admin = (function () {
   }
   // 依單位分組：每組一行「單位　N 人」，點開看名字（原生 details，不用額外程式）
   function groupByUnit(rows) {
-    var order = L.STAFF_UNITS.map(function (u) { return u.id; }), by = {};
+    var order = L.STAFF_UNITS.map(function (u) { return u.id; }), by = map();
     rows.forEach(function (r) { (by[r.unit] = by[r.unit] || []).push(r); });
     return Object.keys(by).sort(function (x, y) { var i = order.indexOf(x), j = order.indexOf(y); return (i < 0 ? 99 : i) - (j < 0 ? 99 : j); }).map(function (u) { return [u, by[u]]; });
   }
@@ -417,7 +422,7 @@ var Admin = (function () {
     var done = rows.filter(function (r) { return r.read; });
     var note = function (r) { return !r.active ? '（已刪除）' : r.inTarget === false ? '（已不在公告單位）' : ''; };
     var grp = function (g, open) {
-      return '<details class="bm-g"' + (open ? ' open' : '') + '><summary><span>' + esc(L.STAFF_UNIT_NAME[g[0]] || g[0]) + '</span><b>' + g[1].length + ' 人</b></summary><div class="names">' +
+      return '<details class="bm-g"' + (open ? ' open' : '') + '><summary><span>' + esc(own(L.STAFF_UNIT_NAME, g[0]) || g[0]) + '</span><b>' + g[1].length + ' 人</b></summary><div class="names">' +
         g[1].map(function (r) {
           return '<span class="' + (r.read ? '' : 'no') + '">' + (r.read ? '✓ ' : '') + esc(r.name) + '<small style="opacity:.6">' + note(r) + (r.read ? ' ' + esc(UI.fmtTime(r.at)) : '') + '</small>' +
             (r.sig ? '<br><img src="' + esc(r.sig) + '" alt="簽名" style="height:40px;background:#fff;border-radius:4px;margin-top:3px">' : '') + '</span>';
@@ -437,7 +442,7 @@ var Admin = (function () {
     var sorted = rows.slice().sort(function (x, y) { return Number(!!x.read) - Number(!!y.read); });   // 未簽名排前面
     return '<div class="acts" style="margin-top:8px"><button class="btn primary small" data-cp="' + esc(id) + '">📋 複製未簽名名單（' + pendN + ' 人）</button></div>' +
       '<div class="names">' + (sorted.map(function (r) {
-      return '<span class="' + (r.read ? '' : 'no') + '">' + (r.read ? '✓' : '✗') + ' ' + esc(r.name) + '<small style="opacity:.6"> ' + (L.STAFF_UNIT_NAME[r.unit] || '') +
+      return '<span class="' + (r.read ? '' : 'no') + '">' + (r.read ? '✓' : '✗') + ' ' + esc(r.name) + '<small style="opacity:.6"> ' + (own(L.STAFF_UNIT_NAME, r.unit) || '') +
         (!r.active ? '（已刪除）' : r.inTarget === false ? '（已不在公告單位）' : '') + (r.read ? ' ' + esc(UI.fmtTime(r.at)) : '') + '</small>' +
         (r.sig ? '<br><img src="' + esc(r.sig) + '" style="height:40px;background:#fff;border-radius:4px;margin-top:3px">' : '') + '</span>';
     }).join('') || '<span>此單位沒有同仁</span>') + '</div>';
@@ -481,7 +486,7 @@ var Admin = (function () {
    * 沒有「要簽名」開關：要不要簽是依同仁單位算的（logic.js mustSign），公告本身沒有這個欄位。 */
   function formSummary(d) {
     var n = d.units.length;
-    return (d.publishOn ? L.fmtMD(d.publishOn) : '未填日期') + ' 上架・' + (n === 0 ? '還沒選對象' : n === 3 ? '發給全部' : '發給' + d.units.map(function (u) { return L.UNIT_NAME[u]; }).join('、'));
+    return (d.publishOn ? L.fmtMD(d.publishOn) : '未填日期') + ' 上架・' + (n === 0 ? '還沒選對象' : n === 3 ? '發給全部' : '發給' + d.units.map(function (u) { return own(L.UNIT_NAME, u); }).join('、'));
   }
   function embedFormHTML() {
     if (!a.draft) startEdit(null);
@@ -669,7 +674,7 @@ var Admin = (function () {
         (sy.adopted ? '<br>已對應既有名單 ' + sy.adopted + ' 人' : '') +
         (sy.relinked && sy.relinked.length ? '<br>打卡同步來的那筆已刪除，改接到手動新增的同名同仁（之後可用打卡綁定的 LINE 自動登入）：' + sy.relinked.map(esc).join('、') + '<br>　如果其實是不同人：先刪掉這位，只手動加回舊同仁（用他原本的單位）並按一次同步，之後再新增這位新同仁' : '') +
         (sy.moved && sy.moved.length ? '<br>依主店判定調整：' + sy.moved.map(esc).join('、') : '') +
-        (sy.left.length ? '<br>⚠️ 打卡系統已離職、但仍在佈告欄名單（請自行決定是否刪除）：' + sy.left.map(function (x) { return esc(x.name) + '（' + L.STAFF_UNIT_NAME[x.unit] + '）'; }).join('、') : '') +
+        (sy.left.length ? '<br>⚠️ 打卡系統已離職、但仍在佈告欄名單（請自行決定是否刪除）：' + sy.left.map(function (x) { return esc(x.name) + '（' + own(L.STAFF_UNIT_NAME, x.unit) + '）'; }).join('、') : '') +
         (sy.errors.length ? '<br>❌ ' + sy.errors.map(esc).join('<br>❌ ') : '') + '</div>';
     }
     // G3：STAFF_SOURCE=dzy（同仁名單改讀管理系統）時沒有「打卡同步」按鈕，也沒有主店判定說明；名單由管理系統每小時同步
@@ -685,8 +690,9 @@ var Admin = (function () {
       L.STAFF_UNITS.map(function (u) {
         var ppl = st.filter(function (s) { return s.unit === u.id; });
         return '<div class="panel"><h4><span class="tag ' + (u.id.indexOf('hq-') === 0 ? 'hq' : u.id) + '">' + u.name + '</span> ' + ppl.length + ' 人</h4>' + (ppl.map(function (s) {
-          var stSel = L.STORES[s.unit] ? '<select class="inp stSel" data-st="' + esc(s.id) + '" style="width:auto;padding:4px 6px">' + (L.STORES[s.unit].indexOf(s.store) < 0 ? '<option value="" disabled selected>未分店</option>' : '') +
-            L.STORES[s.unit].map(function (x) { return '<option' + (x === s.store ? ' selected' : '') + '>' + x + '</option>'; }).join('') + '</select>' : '';
+          var stores = own(L.STORES, s.unit);
+          var stSel = stores ? '<select class="inp stSel" data-st="' + esc(s.id) + '" style="width:auto;padding:4px 6px">' + (stores.indexOf(s.store) < 0 ? '<option value="" disabled selected>未分店</option>' : '') +
+            stores.map(function (x) { return '<option' + (x === s.store ? ' selected' : '') + '>' + x + '</option>'; }).join('') + '</select>' : '';
           return '<div class="arow" style="display:flex;align-items:center;gap:8px;padding:8px 0;flex-wrap:wrap"><span style="flex:1">' + esc(s.name) + ' <small style="color:var(--sub)">' +
             (s.locked ? '<span class="lockmark">🔒 已鎖定</span>' : s.hasPin ? '已設密碼' : s.codeExp ? '啟用碼 ' + L.fmtMD(L.today(new Date(s.codeExp))) + ' 前有效' : '未設密碼') + '</small></span>' +
             stSel + (s.hasPin ? '<button class="btn ghost small" data-rp="' + esc(s.id) + '">重設密碼</button>' :
@@ -699,7 +705,14 @@ var Admin = (function () {
 
   /* ---------- 複製文字（clipboard 不可用時退回手動複製） ---------- */
   // still：非同步失敗後走退路前再問一次「這份文字還能用嗎」，不能用回 null（不複製、不顯示）
+  // copying＝正在寫進剪貼簿的正常內容筆數；寫成功就代表剪貼簿裡的舊名單已經被蓋掉，不用再補寫提示
+  var copying = 0, spoil = null, watching = false;
   function copyText(t, still) {
+    if (t === EXPIRED_TEXT) return writeClip(t);
+    copying++;
+    return writeClip(t, still).then(function (ok) { copying--; if (ok) spoil = null; return ok; });
+  }
+  function writeClip(t, still) {
     if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(t).then(function () { return true; }, function () { return still && !still() ? null : legacyCopy(t); });
     return Promise.resolve(legacyCopy(t));
   }
@@ -720,8 +733,8 @@ var Admin = (function () {
     var expire = function () { ta.value = EXPIRED_TEXT; s.querySelector('.hint').textContent = '名單超過 5 分鐘，已經收起來。請按「返回」，重新讀取後再複製。'; };
     var timer = setTimeout(expire, Math.max(0, COPY_MS - age(at)) + 1000);
     ta.oncopy = function (e) {
-      if (age(at) <= COPY_MS) return;
-      e.preventDefault(); if (e.clipboardData) e.clipboardData.setData('text/plain', EXPIRED_TEXT);
+      if (age(at) <= COPY_MS) { spoil = null; copyWarn(''); return; }   // 自己按出來的新名單：不要再補寫蓋掉
+      e.preventDefault(); if (e.clipboardData) { e.clipboardData.setData('text/plain', EXPIRED_TEXT); spoil = null; copyWarn(''); }
       expire();
     };
     UI.onLeave(function () { clearTimeout(timer); });
@@ -738,10 +751,30 @@ var Admin = (function () {
     }
     warnBox.querySelector('span').textContent = text;
   }
-  // 不能用的名單已經寫進剪貼簿、收不回來：再寫一次蓋掉。改寫沒成就留著「請不要貼上」
+  // 不能用的名單已經寫進剪貼簿、收不回來：再寫一次蓋掉。改寫沒成就留著「請不要貼上」，
+  // 之後使用者點畫面或回到這一頁時再補寫（頁面失焦時瀏覽器會拒絕寫剪貼簿）
   function spoilCopy() {
     copyWarn('剪貼簿裡可能是舊名單，請不要貼上。請回到公告再按一次複製。');
-    copyText(EXPIRED_TEXT).then(function (ok) { if (ok) copyWarn('剛才那次複製太晚完成，名單已經不能用：剪貼簿已換成提示文字。請回到公告再按一次複製。'); });
+    watchSpoil();
+    writeSpoil(spoil = {}, '剛才那次複製太晚完成，名單已經不能用：剪貼簿已換成提示文字。請回到公告再按一次複製。');
+  }
+  function writeSpoil(job, done) {
+    copyText(EXPIRED_TEXT).then(function (ok) {
+      if (!ok || spoil !== job) return;                      // 期間有新的成功複製，或別次已經補寫成功
+      spoil = null;
+      copyWarn(done);
+    });
+  }
+  function retrySpoil() {
+    if (spoil && !copying && document.visibilityState !== 'hidden') writeSpoil(spoil, '已清掉剪貼簿裡的舊名單');
+  }
+  // click 用冒泡階段：複製鈕自己的處理先跑，有新的複製在寫就不補寫
+  function watchSpoil() {
+    if (watching) return;
+    watching = true;
+    document.addEventListener('click', retrySpoil);
+    document.addEventListener('visibilitychange', retrySpoil);
+    window.addEventListener('focus', retrySpoil);
   }
 
   // 啟用碼只顯示這一次（後端只存雜湊）：主管當面告訴同仁、或複製貼到私訊

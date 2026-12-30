@@ -1631,6 +1631,170 @@ class Flow(object):
             self.eq(label + '：不複製舊名單、重讀', [self.d.clip_get(), self.toasts()[-1:]], ['（原本的東西）', note])
             self.eq(label + '：重讀後再按就複製得到', self.copy_now(p)[:1], '「')
 
+    def probe_slow_receipts(self):
+        """回條回應在路上拖 80 秒：時效從送出請求起算，不是從回應到達。"""
+        p = self.listed_post()
+        if not p:
+            return
+        cp = '[data-cp="%s"]' % p['id']
+        self.open_posts()
+        self.d.hold('receipts', reply=True)
+        self.open_row(p['id'])
+        self.sign_if_any(p)
+        self.d.advance(80000)
+        self.d.release()
+        self.d.advance(270000)                                  # 到達後 4 分 30 秒＝送出後 5 分 50 秒
+        self.d.clip_set('（原本的東西）')
+        self.toasts()
+        self.d.click(cp)
+        self.eq('回應晚到後按複製：重讀、不複製', [self.d.clip_get(), self.toasts()[-1:]], ['（原本的東西）', ['名單超過 5 分鐘，已重新讀取，請再按一次複製']])
+        self.eq('回應晚到重讀後：再按就複製得到', self.copy_now(p)[:1], '「')
+
+        self.open_posts()                                       # 手動複製畫面也從送出起算
+        self.d.hold('receipts', reply=True)
+        self.open_row(p['id'])
+        self.d.advance(80000)
+        self.d.release()
+        self.d.clip_fail(True)
+        self.d.advance(200000)
+        self.d.click(cp)
+        self.d.advance(22000)
+        self.eq('回應晚到的手動複製畫面：送出滿 5 分鐘就收掉', self.obs().get('manual'), EXPIRED_TEXT)
+        self.d.clip_fail(False)
+
+    # ----- 剪貼簿改寫被拒，之後補寫 -----
+    MAYBE_OLD = '剪貼簿裡可能是舊名單，請不要貼上。請回到公告再按一次複製。'
+
+    def refused_spoil(self, p):
+        """名單寫進剪貼簿時面板已關、改寫又被瀏覽器拒絕；回傳剪貼簿裡那份舊名單。"""
+        self.open_posts()
+        self.open_row(p['id'])
+        self.d.clip_hang(True)
+        self.d.click('[data-cp="%s"]' % p['id'])
+        self.close_panel()
+        self.d.clip_accept()
+        self.d.clip_reject()
+        self.d.clip_hang(False)
+        return self.d.clip_get()
+
+    def probe_spoil_retry(self):
+        p = self.listed_post()
+        if not p:
+            return
+        cp = '[data-cp="%s"]' % p['id']
+        for label, wake in (('之後點畫面', lambda: self.d.click('.copy-warn span')), ('之後視窗重新取得焦點', self.d.win_focus), ('之後切回分頁', self.d.visible)):
+            old = self.refused_spoil(p)
+            self.eq('改寫被拒：舊名單還在、有常駐警告', [old[:1], self.warns()], ['「', [self.MAYBE_OLD]])
+            self.d.clip_fail(True)
+            wake()
+            self.eq(label + '但還是寫不進去：警告留著', [self.d.clip_get(), self.warns()], [old, [self.MAYBE_OLD]])
+            self.d.clip_fail(False)
+            wake()
+            self.eq(label + '：剪貼簿換成提示', [self.d.clip_get(), self.warns()], [EXPIRED_TEXT, ['已清掉剪貼簿裡的舊名單']])
+            self.d.clip_set('（別的東西）')
+            wake()
+            self.eq(label + '：清掉之後不再一直寫', self.d.clip_get(), '（別的東西）')
+
+        self.refused_spoil(p)                                   # 中間自己又複製成功一次
+        self.d.clip_fail(True)
+        self.open_row(p['id'])
+        self.d.clip_fail(False)
+        fresh = self.copy_now(p)
+        self.d.win_focus()
+        self.d.visible()
+        self.eq('中間有新的成功複製：不補寫蓋掉', [self.d.clip_get(), fresh[:1], self.warns()], [fresh, '「', []])
+
+        self.refused_spoil(p)                                   # 中間從手動複製畫面按出新名單
+        self.d.clip_fail(True)
+        self.open_row(p['id'])
+        self.d.click(cp)
+        self.d.copy_event()
+        fresh = self.d.clip_get()
+        self.d.clip_fail(False)
+        self.d.win_focus()
+        self.eq('手動複製出新名單後：不補寫蓋掉', [self.d.clip_get(), fresh[:1]], [fresh, '「'])
+
+    # ----- 編號、單位、代碼剛好是物件原型的鍵 -----
+    PROTO = ('__proto__', 'constructor', 'toString')
+
+    def probe_proto_keys(self):
+        data = X.make(self.seed, self.today, 'full')
+        ids = [p['id'] for p in X.World(data, self.today).listing('on')][:3]
+        rename = dict(zip(ids, self.PROTO))
+        for p in data['posts']:
+            p['id'] = rename.get(p['id'], p['id'])
+        for r in data['reads'] + data['sigReads']:
+            r['postId'] = rename.get(r['postId'], r['postId'])
+        self.load(data)
+        self.open_posts()
+        self.d.errors()
+        for pid in rename.values():
+            p = self.post_by_id(pid)
+            self.d.clip_set('')
+            self.open_row(pid)
+            self.eq('編號 %s：點開面板正常' % pid, len((self.obs().get('panel') or {}).get('secs', [])), 3)
+            self.d.click('[data-cp="%s"]' % pid)
+            self.eq('編號 %s：複製得到名單' % pid, self.d.clip_get()[:1], '「')
+            self.toasts()
+            self.edit_row(p)
+            self.d.fill('#fTitle', '原型鍵改標題 ' + pid)
+            self.d.click('#fSave')
+            self.eq('編號 %s：編輯儲存正常' % pid, [self.toasts()[-1:], self.post_by_id(pid)['title']], [['已儲存'], '原型鍵改標題 ' + pid])
+            self.eq('編號 %s：前端沒有例外' % pid, self.d.errors(), [])
+        for pid in rename.values():                             # 結果不明的對照表也用這些編號當鍵
+            self.open_posts()
+            self.edit_row(self.post_by_id(pid))
+            self.d.fill('#fTitle', '原型鍵弄丟 ' + pid)
+            self.d.hold('savePost', lost=True)
+            self.d.click('#fSave')
+            self.d.release()
+            self.eq('編號 %s：回應弄丟講明' % pid, self.obs().get('err'), LOST_FORM)
+            self.d.click('#fCancel')
+            self.d.errors()
+            self.edit_row(self.post_by_id(pid))
+            if self.d.texts('.ask-box'):
+                self.answer()
+            self.eq('編號 %s：確認上一次後開得了編輯' % pid, [self.d.value('#fTitle'), self.d.errors()], ['原型鍵弄丟 ' + pid, []])
+            self.d.click('#fCancel')
+
+        rows = self.api('/', {'action': 'receipts', 'atoken': self.admin_token(), 'postId': '__proto__'})['data']
+        for i, (unit, sid) in enumerate(zip(self.PROTO, self.PROTO)):
+            if i < len(rows['rows']):
+                rows['rows'][i].update(unit=unit, staffId=sid, read=False, active=True, inTarget=True, at=None, sig=None)
+        self.open_posts()
+        self.d.errors()
+        self.d.poison('receipts', rows)
+        self.open_row('__proto__')
+        self.eq('回條的單位／同仁編號是原型鍵：名單照常', [len((self.obs().get('panel') or {}).get('secs', [])), self.d.errors()], [3, []])
+        self.check('回條的單位是原型鍵：畫面不出現程式內容', 'native code' not in json.dumps(self.obs(), ensure_ascii=False), self.obs().get('panel'))
+
+        self.open_posts()                                       # 失敗代碼剛好是原型鍵：不能當成「後端明確回絕」
+        self.edit_row(self.post_by_id('constructor'))
+        self.d.poison('savePost', None, json.dumps({'ok': False, 'code': 'toString', 'message': '壞代碼'}))
+        self.d.click('#fSave')
+        self.eq('失敗代碼是原型鍵：當結果不明', self.obs().get('err'), LOST_FORM)
+        self.d.errors()
+        self.load(X.make(self.seed, self.today, 'full'))
+
+    def probe_render_state(self):
+        """同一份資料只有點開某一則才畫不出來：收起面板就好，不能整頁卡在錯誤頁。"""
+        pa = self.lost_target()
+        login = self.api('/', {'action': 'dzyAdminLogin', 'ticket': TICKET})['data']
+        for p in login['data']['posts']:
+            if p['id'] == pa['id']:
+                p['expiresOn'] = 'BOOM'
+        self.d.open_poisoned('posts', TICKET, 'dzyAdminLogin', login)
+        self.d.sabotage('BOOM', 'embedPanelHTML')              # 只有明細面板畫這個日期會丟
+        self.cur = 'on'
+        self.d.errors()
+        self.open_row(pa['id'])
+        o = self.obs()
+        self.check('面板畫不出來：有記下例外', bool(self.d.errors()), '沒有')
+        self.eq('面板畫不出來：收起面板、清單照常', [o['kind'], o.get('errbox') or '', bool(o.get('rows')), bool(o.get('panel'))], ['posts', '', True, False])
+        self.d.click('[data-af="off"]')
+        self.d.click('[data-af="on"]')
+        self.eq('面板畫不出來之後：切分類照常', self.d.errors(), [])
+
     # ----- 剪貼簿晚成功、手動複製停太久 -----
     def warns(self):
         return self.d.texts('.copy-warn span')
@@ -2311,7 +2475,9 @@ class Flow(object):
                      self.probe_fuzz_list, self.probe_fuzz_writes, self.probe_fuzz_login_storage, self.probe_render_guard]
             # 這幾項拿測試端的應有狀態比對名單，要排在會改伺服器資料的項目前面
             at = todo.index(self.probe_bad_upload) + 1
-            todo[at:at] = [self.probe_copy_clock, self.probe_copy_left, self.probe_copy_slow, self.probe_manual_expire, self.probe_fuzz_rows]
+            todo[at:at] = [self.probe_copy_clock, self.probe_copy_left, self.probe_copy_slow, self.probe_manual_expire, self.probe_fuzz_rows,
+                           self.probe_slow_receipts, self.probe_spoil_retry]
+            todo += [self.probe_render_state, self.probe_proto_keys]     # proto_keys 會換掉整組資料，放最後
         for fn in todo:
             try:
                 fn()

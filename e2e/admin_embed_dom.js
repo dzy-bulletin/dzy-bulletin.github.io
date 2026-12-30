@@ -128,8 +128,13 @@ function newPage(view, ticket, carry, poison) {
   ['sheet', 'mask', 'viewer', 'vbody', 'vname', 'vclose', 'toast', 'app', 'meBar', 'foot'].forEach((id) => { fixed[id] = new El('div', { id }); });
   fixed.toast.onText = (t) => events.toasts.push(t);
   const body = new El('body', {});
+  const listen = (table) => ({
+    addEventListener: (t, f) => { (table[t] = table[t] || []).push(f); },
+    removeEventListener: (t, f) => { table[t] = (table[t] || []).filter((x) => x !== f); }
+  });
+  page.docListeners = {}; page.winListeners = {};
   const document = {
-    body, documentElement: new El('html', {}),
+    body, documentElement: new El('html', {}), visibilityState: 'visible', ...listen(page.docListeners),
     getElementById: (id) => fixed[id] || fixed.sheet.querySelector('#' + id),
     createElement: (t) => { const e = new El(t, {}); if (t === 'textarea') page.lastTa = e; return e; },
     execCommand: () => { if (!page.legacyOk) return false; page.clip = page.lastTa.value; return true; }
@@ -192,7 +197,8 @@ setInterval, clearInterval, setImmediate, URL, URLSearchParams, AbortController,
     }
   };
   ctx.window = ctx;
-  ctx.name = carry ? carry.name : '';       // window.name：同一個框重載會留著，框重建（newFrame）就沒了
+  Object.assign(ctx, listen(page.winListeners));
+  ctx.name =carry ? carry.name : '';       // window.name：同一個框重載會留著，框重建（newFrame）就沒了
   vm.createContext(ctx);
   // 撥快時間（op advance）：只影響這個分頁裡的 Date.now
   vm.runInContext('(function () { var n = Date.now; window.__skew = 0; Date.now = function () { return n() + window.__skew; }; })()', ctx);
@@ -223,7 +229,9 @@ function fire(el, type) {
   const ev = { target: el, key: '', preventDefault() {} };
   if (typeof el['on' + type] === 'function') el['on' + type].call(el, ev);
   for (let p = el; p; p = p.parentNode) (p.listeners[type] || []).forEach((f) => f.call(p, ev));
+  emit(S.docListeners, type, ev);
 }
+function emit(table, type, ev) { (table[type] || []).slice().forEach((f) => f(ev || { type })); }
 
 function find(sel, nth) {
   const e = S.sheet.querySelectorAll(sel)[nth || 0] || S.body.querySelectorAll(sel)[nth || 0];   // body＝掛在面板外的確認框
@@ -234,8 +242,11 @@ function find(sel, nth) {
 async function handle(c) {
   if (c.op === 'open') newPage(c.view, c.ticket, null, c.poison);
   else if (c.op === 'errors') { await idle(); return S.errors.splice(0); }
+  else if (c.op === 'winFocus') emit(S.winListeners, 'focus');
+  else if (c.op === 'visible') emit(S.docListeners, 'visibilitychange');
   else if (c.op === 'sabotage') {       // 讓畫面用到的日期格式函式遇到這個值就丟例外（模擬驗型別沒擋到的壞資料）
-    vm.runInContext('(function () { var f = DZYB.fmtMD; DZYB.fmtMD = function (d) { if (d === ' + JSON.stringify(c.mark) + ') throw new TypeError("sabotage"); return f(d); }; })()', S.ctx);
+    // only＝呼叫堆疊裡有這個函式名才丟（模擬「只有某個畫面狀態才丟」）
+    vm.runInContext('(function () { var f = DZYB.fmtMD; DZYB.fmtMD = function (d) { if (d === ' + JSON.stringify(c.mark) + ' && new Error().stack.indexOf(' + JSON.stringify(c.only || '') + ') >= 0) throw new TypeError("sabotage"); return f(d); }; })()', S.ctx);
   } else if (c.op === 'copyEvent') {    // 使用者在手動複製畫面長按複製
     const ta = find('textarea'); let data = null, stopped = false;
     if (typeof ta.oncopy === 'function') ta.oncopy({ preventDefault() { stopped = true; }, clipboardData: { setData: (t, v) => { data = v; } } });
