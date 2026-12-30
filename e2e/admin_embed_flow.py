@@ -809,8 +809,8 @@ class Flow(object):
 
     def probe_bad_upload(self):
         self.files_tmp()
-        pa = next(x for x in self.server_on() if len(x['files']) < 5)
-        names = [f['name'] for f in pa['files']]
+        pa = self.lost_target()
+        names = []
         self.open_posts()
         self.edit_row(pa)
         self.d.poison('uploadFile', None)
@@ -842,9 +842,12 @@ class Flow(object):
         return names
 
     def lost_target(self):
-        self.files_tmp()
-        new = os.path.basename(self.pdfs[0])
-        return min((p for p in self.server_on() if len(p['files']) < 5 and new not in [f['name'] for f in p['files']]), key=lambda p: len(p['files']))
+        """一則上架中、原本沒有附件的公告（有附件就先清掉）。"""
+        p = self.server_on()[0]
+        if p['files']:
+            self.api('/', {'action': 'savePost', 'atoken': self.admin_token(), 'post': dict(p, files=[])})
+            p = self.post_by_id(p['id'])
+        return p
 
     def probe_lost_reedit(self):
         """回應弄丟 → 取消 → 再編輯只改標題：附件不能被舊清單蓋掉。"""

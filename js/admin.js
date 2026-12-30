@@ -562,7 +562,7 @@ var Admin = (function () {
       var p = r && r.ok && find(id);
       if (p) { startEdit(p); render(); }
       else if (!r || r.code !== 'AUTH') UI.toast('讀不到這則的最新內容，先不開放編輯。請重新整理清單後再按「編輯」');
-    });
+    }, function (e) { a.reading = false; done(); console.error(e); });
   }
   function bind(s) {
     s.querySelectorAll('[data-af]').forEach(function (b) { b.onclick = function () { a.filter = b.dataset.af; a.expand = null; render(); }; });
