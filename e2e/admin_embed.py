@@ -118,7 +118,8 @@ class DomDriver(object):
     def clip_get(self): return self.cmd(op='clipGet')
     def clip_fail(self, v): self.cmd(op='clipFail', on=v)
     def fail(self, action): self.cmd(op='fail', action=action)
-    def hold(self, action, reply=False): self.cmd(op='hold', action=action, reply=reply)
+    def hold(self, action, reply=False, fail=False): self.cmd(op='hold', action=action, reply=reply, fail=fail)
+    def poison(self, action, data): self.cmd(op='poison', action=action, data=data)
     def release(self): self.cmd(op='release')
     def force(self, sel): self.cmd(op='force', sel=sel)
     def disabled(self, sel): return self.cmd(op='disabled', sel=sel)
@@ -259,7 +260,7 @@ class PwDriver(object):
         self.ctx, self.pg, self.port, self.api_base, self.cm, self.key_of = ctx, page, static_port, api_base, cm, key_of
         self.pending, self.held, self.counts = set(), [], {}
         self.hold_action = self.fail_action = None
-        self.hold_reply = False
+        self.hold_reply = self.hold_fail = False
         self.confirms, self.accept, self.errors = [], True, []
         self.shots = 0
         page.on('dialog', self._dialog)
@@ -287,8 +288,8 @@ class PwDriver(object):
             return route.fulfill(status=200, content_type='application/json', headers={'Access-Control-Allow-Origin': origin},
                                  body=json.dumps({'ok': False, 'code': 'SERVER', 'message': '系統忙碌，請稍後再試'}, ensure_ascii=False))
         if action and action == self.hold_action:
-            # hold_reply：請求先送出拿到回應，扣著不交給畫面（重現「舊回應晚到」）
-            self.held.append((route, route.fetch() if self.hold_reply else None))
+            # hold_reply：請求先送出拿到回應，扣著不交給畫面（重現「舊回應晚到」）；hold_fail：放行時回失敗
+            self.held.append((route, route.fetch() if self.hold_reply else None, self.hold_fail))
             return None
         self.pending.add(req)
         return route.continue_()
@@ -304,7 +305,8 @@ class PwDriver(object):
         end, quiet = time.time() + 30, 0
         while quiet < 3:
             self.pg.wait_for_timeout(40)
-            busy = bool(self.pending) or self.real_frame().locator('#upMsg').count() > 0
+            uploading_held = any('"uploadFile"' in (h[0].request.post_data or '') for h in self.held)   # 故意扣著的上傳不用等
+            busy = bool(self.pending) or (not uploading_held and self.real_frame().locator('#upMsg').count() > 0)
             quiet = 0 if busy else quiet + 1
             if time.time() > end:
                 raise RuntimeError('等不到請求結束')
@@ -314,6 +316,7 @@ class PwDriver(object):
         if ticket:
             url += '&t=' + ticket
         self.hold_action = self.fail_action = None
+        self.held = []
         self.pending.clear()
         self.pg.goto(url)
         self.frame.locator('.bm-card, [data-role="bf"], .errbox:not(:empty)').first.wait_for(timeout=20000)
@@ -383,14 +386,17 @@ class PwDriver(object):
           else { navigator.clipboard.writeText = window.__w; document.execCommand = window.__x; } }""", v)
 
     def fail(self, action): self.fail_action = action
-    def hold(self, action, reply=False): self.hold_action, self.hold_reply = action, reply
+    def hold(self, action, reply=False, fail=False): self.hold_action, self.hold_reply, self.hold_fail = action, reply, fail
 
     def release(self):
         self.hold_action = None
         held, self.held = self.held, []
-        for r, resp in held:
+        for r, resp, fail in held:
             self.pending.add(r.request)
-            if resp:
+            if fail:
+                r.fulfill(status=200, content_type='application/json', headers={'Access-Control-Allow-Origin': r.request.headers.get('origin', '*')},
+                          body=json.dumps({'ok': False, 'code': 'SERVER', 'message': '系統忙碌，請稍後再試'}, ensure_ascii=False))
+            elif resp:
                 r.fulfill(response=resp)
             else:
                 r.continue_()

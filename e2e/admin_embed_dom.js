@@ -124,8 +124,16 @@ function newPage(view, ticket) {
     if (!String(url).startsWith(API)) return Promise.reject(new Error('測試只准打本機伺服器：' + url));
     const action = JSON.parse(opts.body).action;
     page.requests.push(action);
-    if (page.fail === action) return Promise.resolve({ text: () => Promise.resolve(JSON.stringify({ ok: false, code: 'SERVER', message: '系統忙碌，請稍後再試' })) });
+    const failed = () => ({ text: () => Promise.resolve(JSON.stringify({ ok: false, code: 'SERVER', message: '系統忙碌，請稍後再試' })) });
+    if (page.fail === action) return Promise.resolve(failed());
+    // poison：下一個這種請求回一份指定的 data（用來讓畫面在重畫時出錯）
+    if (page.poison && page.poison.action === action) {
+      const data = page.poison.data; page.poison = null;
+      return Promise.resolve({ text: () => Promise.resolve(JSON.stringify({ ok: true, data })) });
+    }
     if (page.hold === action) {
+      // holdFail：扣著，放行時回失敗（用來重現「人已經離開表單，失敗才回來」）
+      if (page.holdFail) return new Promise((ok) => page.held.push(() => ok(failed())));
       // holdReply：請求照送（伺服器用「現在」的資料回），只是回應扣著不交給畫面，用來重現「舊回應晚到」
       if (page.holdReply) { const sent = doFetch(url, opts); return new Promise((ok, no) => page.held.push(() => sent.then(ok, no))); }
       return new Promise((ok, no) => page.held.push(() => doFetch(url, opts).then(ok, no)));
@@ -141,7 +149,7 @@ function newPage(view, ticket) {
   }
 
   const ctx = {
-    console, setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, URL, URLSearchParams, AbortController, FileReader,
+    console: { log: console.error, warn: console.error, error: (e) => process.stderr.write('[前端 console.error] ' + String(e).slice(0, 100) + '\n') }, setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, URL, URLSearchParams, AbortController, FileReader,
     fetch: fakeFetch, document, localStorage: storage(), sessionStorage: storage(), isSecureContext: true,
     navigator: { clipboard: { writeText: (t) => { if (page.clipFail) return Promise.reject(new Error('擋')); page.clip = t; return Promise.resolve(); } } },
     location: { hostname: 'localhost', search: '?mode=cloud&api=' + API + '/' + (view === 'standalone' ? '' : '&embed=dzy&view=' + view), pathname: '/index.html', origin: 'http://localhost', reload() {} },
@@ -225,7 +233,8 @@ async function handle(c) {
   else if (c.op === 'clipGet') { await idle(); return S.clip; }
   else if (c.op === 'clipFail') S.clipFail = c.on;
   else if (c.op === 'fail') S.fail = c.action;
-  else if (c.op === 'hold') { S.hold = c.action; S.holdReply = !!c.reply; }
+  else if (c.op === 'hold') { S.hold = c.action; S.holdReply = !!c.reply; S.holdFail = !!c.fail; }
+  else if (c.op === 'poison') S.poison = { action: c.action, data: c.data };
   else if (c.op === 'release') { S.hold = null; S.held.splice(0).forEach((f) => f()); }
   else if (c.op === 'requests') { await idle(); return S.requests.filter((a) => a === c.action).length; }
   else throw new Error('不認得的指令 ' + c.op);
@@ -233,6 +242,7 @@ async function handle(c) {
   return null;
 }
 
+process.on('unhandledRejection', () => {});   // 瀏覽器只會記在主控台；不能讓這支驅動整個結束
 const rl = readline.createInterface({ input: process.stdin });
 let chain = Promise.resolve();
 rl.on('line', (line) => {

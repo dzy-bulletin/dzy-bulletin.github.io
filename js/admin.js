@@ -2,10 +2,13 @@
 'use strict';
 var Admin = (function () {
   var L = DZYB, esc = UI.esc;
-  var a = { tab: 'posts', filter: 'on', data: null, expand: null, receipts: {}, rxBusy: {}, rxErr: {}, gen: 0, saving: false, edit: null, draft: null, files: [], upMsg: '', dirty: false, sync: null };
+  var a = { tab: 'posts', filter: 'on', data: null, expand: null, receipts: {}, rxBusy: {}, rxErr: {}, rxSeq: 0, loadSeq: 0, saving: false, edit: null, draft: null, up: null, files: [], upMsg: '', dirty: false, sync: null };
 
-  // 清單資料換新：手上的回條一律作廢（開著的那則由 render → needReceipts 重抓），還在路上的舊回條回來也不收（a.gen）
-  function setData(data) { a.data = data; a.gen++; a.receipts = {}; a.rxBusy = {}; a.rxErr = {}; }
+  // 回條作廢。rxBusy 記的是「在等哪一號請求」，清掉或換號後，舊請求回來對不上就不收
+  function dropReceipts() { a.receipts = {}; a.rxBusy = {}; a.rxErr = {}; }
+  function forgetReceipts(id) { delete a.receipts[id]; delete a.rxBusy[id]; delete a.rxErr[id]; }   // 重新點開某一則：下一次 render 一定重抓
+  // 清單資料換新：手上的回條一律作廢（開著的那則由 render → needReceipts 重抓）
+  function setData(data) { a.data = data; dropReceipts(); }
   // 重畫但不跳捲軸：嵌入版捲的是整頁，獨立網址捲的是面板
   function keepY(fn) { var de = document.documentElement, y = de.scrollTop, sh = UI.$('sheet'), t = sh.scrollTop; fn(); de.scrollTop = y; sh.scrollTop = t; }
   // 面板開著、手上沒有回條、也沒有請求在路上 → 抓。畫面上每個「載入回條中」都靠這裡保證有請求在跑
@@ -14,12 +17,16 @@ var Admin = (function () {
     if (a.tab !== 'posts' || !id || a.receipts[id] || a.rxBusy[id] || a.rxErr[id]) return;
     var p = a.data.posts.filter(function (x) { return x.id === id; })[0];
     if (!p || p.status.state === 'plan' || p.status.state !== a.filter) return;
-    var gen = a.gen;
-    a.rxBusy[id] = 1;
+    var seq = a.rxBusy[id] = ++a.rxSeq;
     API.admin('receipts', { postId: id }).then(function (r) {
-      if (gen !== a.gen) return;
+      if (a.rxBusy[id] !== seq) return;
       delete a.rxBusy[id];
-      if (r.ok) a.receipts[id] = r.data.rows;
+      if (r.ok) {
+        a.receipts[id] = r.data.rows;
+        // 清單那一列的「已讀 N／M」改用同一份回條算（算法同後端），才不會跟下面的名單對不上
+        var tg = r.data.rows.filter(function (x) { return x.inTarget !== false; });
+        p.targetCount = tg.length; p.readCount = tg.filter(function (x) { return x.read; }).length;
+      }
       else if (r.code !== 'AUTH') a.rxErr[id] = r.message;
       else return;
       if (a.data && a.tab === 'posts' && a.expand === id && UI.sheetOpen()) keepY(render);   // 已關面板／登出就不把它叫回來
@@ -78,8 +85,9 @@ var Admin = (function () {
   function load(keepScroll) {
     var top = keepScroll ? UI.$('sheet').scrollTop : 0;
     if (!a.data) UI.sheet('<div class="bar"><b>設定</b><button data-close>關閉</button></div><div class="body"><div class="loading">載入中</div></div>');
-    var t0 = Date.now();
+    var t0 = Date.now(), seq = ++a.loadSeq;
     return API.admin('adminData').then(function (r) {
+      if (seq !== a.loadSeq) return;                      // 後面又發了一次重抓：這份是舊的，晚到也不能蓋掉新的
       if (!r.ok) {
         if (r.code === 'AUTH') return r;
         if (a.data) { UI.toast(r.message); return r; }
@@ -241,6 +249,7 @@ var Admin = (function () {
     a.draft = p ? { title: p.title, body: p.body, units: p.units.slice(), publishOn: p.publishOn, expiresOn: p.expiresOn || '', pinned: !!p.pinned }
       : { title: '', body: '', units: [], publishOn: a.data.today, expiresOn: '', pinned: false };
     a.files = p ? p.files.slice() : []; a.upMsg = ''; a.tab = 'new';
+    a.up = { n: 0 };   // 這份草稿還有幾批附件在上傳；跟著草稿換新，舊草稿的上傳回來也扣不到這裡
     a.reqId = Date.now().toString(36) + Math.random().toString(36).slice(2, 10);   // 冪等鍵綁這份草稿：換草稿就換新
   }
   function formHTML() {
@@ -320,41 +329,53 @@ var Admin = (function () {
     q('uAll').onchange = function () { var on = this.checked; ones.forEach(function (c) { c.checked = on; }); sync(); };
     ones.forEach(function (c) { c.onchange = sync; });
     s.querySelectorAll('[data-rmf]').forEach(function (b) { b.onclick = function () { a.files.splice(+b.dataset.rmf, 1); render(); }; });
-    if (q('fFile')) q('fFile').onchange = function (e) { upload(Array.prototype.slice.call(e.target.files)); };
-    if (q('fCancel')) q('fCancel').onclick = function () { a.edit = null; a.draft = null; a.files = []; a.tab = 'posts'; render(); };
+    // a.draft !== d＝這張表單的草稿已經存掉或換掉（a.files 不再是它的）：什麼都不送，改畫成現在的狀態
+    var stale = function () { if (a.draft === d) return false; if (a.data) render(); return true; };
+    if (q('fFile')) q('fFile').onchange = function (e) { if (!stale()) upload(Array.prototype.slice.call(e.target.files)); };
+    if (q('fCancel')) q('fCancel').onclick = function () { a.edit = null; a.draft = null; a.files = []; a.tab = 'posts'; if (a.expand) forgetReceipts(a.expand); render(); };
     if (a.embed) bindFormSummary(s);
-    if (a.saving) { q('fSave').disabled = true; q('fSave').textContent = '儲存中…'; }   // 儲存途中重畫（例如附件剛傳完）：新畫的鈕一樣停用
+    // 儲存途中重畫表單：新畫的鈕一樣停用。儲存中也不收新附件（這次已經送出去了，加了進不去）
+    if (a.saving) { q('fSave').disabled = true; q('fSave').textContent = '儲存中…'; if (q('fFile')) q('fFile').disabled = true; }
     q('fSave').onclick = function () {
-      // 儲存中（含存完重抓清單）不重送。a.draft !== d＝這張表單的草稿已經存掉或換掉，a.files 不再是它的：照送會把附件清空
-      if (a.saving || a.draft !== d) return;
+      if (a.saving || stale()) return;                    // 儲存中（含存完重抓清單）不重送
+      if (a.up.n) { q('fErr').textContent = '附件還在上傳，傳完再按一次'; return; }
       var post = Object.assign({ id: a.edit || undefined, files: a.files }, d);
       var bad = L.postProblem(post); if (bad) { q('fErr').textContent = bad; return; }
       a.saving = true;
       var done = UI.busy(q('fSave'), '儲存中…');
+      if (q('fFile')) q('fFile').disabled = true;
       var finish = function () {
         done(); a.saving = false;
-        var b = UI.$('fSave');                                  // 途中重畫過的話，畫面上是另一顆鈕
+        var b = UI.$('fSave'), f = UI.$('fFile');               // 途中重畫過的話，畫面上是另一顆鈕
         if (b) { b.disabled = false; b.textContent = a.edit ? '儲存修改' : '上架公告'; }
+        if (f) f.disabled = false;
       };
       API.admin('savePost', { post: post, reqId: a.reqId }).then(function (r) {
         if (!r.ok) {
           finish();
-          var er = UI.$('fErr');
-          if (r.code !== 'AUTH' && er && a.draft === d) er.textContent = r.message;
+          if (r.code !== 'AUTH') {
+            var er = UI.$('fErr');
+            if (er && a.draft === d) er.textContent = r.message;
+            else UI.toast('剛才那則沒有存成功：' + r.message);   // 已經離開那張表單（取消、改編輯別則）
+          }
           return;
         }
         // 先把存好的內容（含附件）寫回手上的清單：清單重抓失敗時，再點「編輯」帶到的也不會是舊附件
         if (a.data) a.data.posts.forEach(function (x) { if (x.id === r.data.post.id) Object.assign(x, r.data.post); });
         var st = r.data.post.status.state;
-        UI.toast(st === 'off' ? '已儲存（這則目前是下架狀態）' : a.edit ? '已儲存' : st === 'plan' ? '已排定，' + L.fmtMD(r.data.post.publishOn) + ' 上架' : '已上架');
+        var savedMsg = st === 'off' ? '已儲存（這則目前是下架狀態）' : a.edit ? '已儲存' : st === 'plan' ? '已排定，' + L.fmtMD(r.data.post.publishOn) + ' 上架' : '已上架';
+        UI.toast(savedMsg);
         // 管理系統「新增公告」分頁：存完留在空白表單；其他（含從公告管理點編輯）回公告管理
         a.edit = null; a.draft = null; a.files = []; a.tab = a.embed === 'new' ? 'new' : 'posts'; a.filter = st; a.dirty = true;
-        if (a.embed) { a.expand = null; a.receipts = {}; }   // 嵌入的公告管理：改了對象名單可能變，面板收起來、下次點開重抓
+        dropReceipts();                                      // 改了對象，名單可能變：清單重抓失敗也不能留存檔前的
+        if (a.embed) a.expand = null;                        // 嵌入的公告管理：面板收起來
         load().then(function (got) {
           finish();
-          // 清單重抓失敗：舊表單還留在畫面上（按了也不會送），改畫成現在的狀態
-          if (got && !got.ok && got.code !== 'AUTH' && UI.sheetOpen()) render();
-        });
+          if (got && !got.ok && got.code !== 'AUTH') {
+            UI.toast(savedMsg + '，但清單沒有更新成功，請重新整理');   // 清單的錯誤訊息不能蓋掉「已經存好」
+            if (a.data && UI.sheetOpen()) render();            // 舊表單還留在畫面上：改畫成現在的狀態
+          }
+        }, function (e) { finish(); console.error(e); });      // 畫清單時出錯也要解鎖，否則之後都存不了
       });
     };
   }
@@ -367,7 +388,7 @@ var Admin = (function () {
     });
   }
   function upload(picked) {
-    var errs = [], queue = [];
+    var d = a.draft, up = a.up, errs = [], queue = [];   // 這批附件屬於選檔當下的草稿
     picked.forEach(function (f) {
       var e = L.checkFiles(a.files.concat(queue).concat([{ name: f.name, size: f.size }])).filter(function (x) { return x.name === f.name; })[0];
       if (e) errs.push(f.name + '：' + ({ BAD_TYPE: '只接受 Word／PDF／Excel', TOO_BIG: '超過 20MB（' + L.fmtSize(f.size) + '）', TOO_MANY: '最多 ' + L.MAX_FILES + ' 個附件，未加入' })[e.code]);
@@ -375,15 +396,16 @@ var Admin = (function () {
     });
     var total = queue.length, i = 0;
     function next() {
-      if (i >= total) { a.upMsg = ''; render(); showErrs(); return; }
+      if (a.draft !== d) return;                           // 草稿換掉了（取消、改編輯別則…）：晚到的不進現在的表單，也不重畫
+      if (i >= total) { up.n--; if (!up.n) a.upMsg = ''; render(); showErrs(); return; }
       var f = queue[i];
       a.upMsg = '上傳中 ' + (i + 1) + '/' + total + '：' + f.name + '（請勿關閉頁面）'; render();
       readB64(f).then(function (b64) { return API.admin('uploadFile', { name: f.name, data: b64 }); })
-        .then(function (r) { if (r.ok) a.files.push(r.data); else if (r.code !== 'AUTH') errs.push(f.name + '：' + r.message); i++; next(); },
+        .then(function (r) { if (a.draft !== d) return; if (r.ok) a.files.push(r.data); else if (r.code !== 'AUTH') errs.push(f.name + '：' + r.message); i++; next(); },
           function () { errs.push(f.name + '：讀取檔案失敗'); i++; next(); });
     }
     function showErrs() { var el = UI.$('fErr'); if (el && errs.length) el.innerHTML = errs.map(esc).join('<br>'); }
-    if (!total) showErrs(); else next();
+    if (!total) showErrs(); else { up.n++; next(); }
   }
 
   /* ---------- 同仁名單 ---------- */
@@ -485,7 +507,7 @@ var Admin = (function () {
     });
     s.querySelectorAll('[data-rx]').forEach(function (b) {
       b.onclick = function () {
-        var id = b.dataset.rx; delete a.rxErr[id]; a.expand = a.expand === id ? null : id; render();   // 抓回條在 render → needReceipts
+        var id = b.dataset.rx; forgetReceipts(id); a.expand = a.expand === id ? null : id; render();   // 每次點開都重抓（render → needReceipts）
       };
     });
     s.querySelectorAll('[data-rr]').forEach(function (b) { b.onclick = function () { delete a.rxErr[b.dataset.rr]; keepY(render); }; });
@@ -494,7 +516,7 @@ var Admin = (function () {
       var open = function () {
         var id = b.dataset.sel;
         if (a.expand === id) return;
-        delete a.rxErr[id];
+        forgetReceipts(id);                                     // 每次點開都重抓：上次看過之後可能有人簽了
         keepY(function () { a.expand = id; render(); });
       };
       b.onclick = open;
