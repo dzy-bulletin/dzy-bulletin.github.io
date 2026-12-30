@@ -2078,7 +2078,7 @@ class Flow(object):
                 self.d.win_focus()
                 self.eq('竄改｜%s：整筆丟掉' % label, [wake_w, self.d.clip_store(), self.d.clip_get()], [[], [], old])
 
-    # ----- 補寫額度只減不增：時鐘怎麼調、重載幾次，頁面活著累計超過 10 分鐘一定停 -----
+    # ----- 補寫額度只減不增：每次重載前舊頁面有寫回時，時鐘往回調、重載不會把額度加回來 -----
     def saved_warn(self):
         saved = self.d.clip_store()
         return json.loads(saved[0][1]) if saved else {}
