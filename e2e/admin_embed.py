@@ -123,6 +123,13 @@ class DomDriver(object):
     def hold(self, action, reply=False, fail=False, code=None, lost=False, late=False):
         self.cmd(op='hold', action=action, reply=reply, fail=fail, code=code, lost=lost, late=late)
 
+    # 整頁重載：新的分頁實例、同一個 sessionStorage
+    def reload(self, view, ticket): self.cmd(op='reload', view=view, ticket=ticket)
+    def storage_break(self, on): self.cmd(op='storageBreak', on=on)
+    def storage_set(self, text): self.cmd(op='storageSet', text=text)
+    def stored(self): return self.cmd(op='stored')
+    def set_token(self, t): self.cmd(op='token', value=t)   # 同一頁換了一次登入（localStorage 的管理憑證被覆蓋）
+
     def land(self): return self.cmd(op='land')
     def wall(self, ms): self.cmd(op='wall', ms=ms)
     def log(self): return self.cmd(op='log')

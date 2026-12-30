@@ -27,6 +27,9 @@ WAIT_ACT = '這則上一次儲存的結果還沒確定，請稍後再按一次'
 IN_FLIGHT = '這則還在儲存中，請等結果出來再按一次'
 NEW_CONFIRMED = '上一次按上架的公告已確認建立。請先到清單確認，還要再新增一則就再按一次'
 OLD_COPY = '剛才複製到的是超過 5 分鐘的舊名單，請不要貼出，再按一次複製'
+NEW_EXPIRED = '上一次按上架的結果一直沒有確定。請先到清單確認有沒有那一則，要新增就再按一次'
+OTHER_LOGIN = '上一次按儲存的結果還沒確定（重新載入或換人登入前送出的），約 %d 分鐘後再操作'
+DECLINED = '先不存入。約 %d 分鐘後再操作，屆時以清單為準'
 
 OBSERVE_JS = r"""(root) => {
   const txt = (e) => (e ? e.textContent : null);
@@ -862,6 +865,7 @@ class Flow(object):
         self.eq('回應弄丟：伺服器其實寫進去了、表單講明可能已存好', [self.server_files(pa['id']), self.obs()['err']], [names, LOST_FORM])
         self.d.click('#fCancel')
         self.edit_row(pa)
+        self.answer()
         self.eq('回應弄丟後再編輯：表單帶到剛寫進去的附件', self.obs()['form']['files'], names)
         self.d.fill('#fTitle', '只改標題 %d' % self.seed)
         self.d.click('#fSave')
@@ -874,6 +878,7 @@ class Flow(object):
         self.d.click('#fCancel')
         self.toasts()
         self.d.click('[data-ed="%s"]' % pa['id'])
+        self.answer()
         self.eq('讀不到最新內容：不開放編輯、有提示', [self.obs()['kind'], self.toasts()[-1:]], ['posts', [UNREADABLE]])
         self.d.fail(None)
         self.d.click('[data-ed="%s"]' % pa['id'])
@@ -886,7 +891,8 @@ class Flow(object):
         names = self.lost_save(pa)
         self.toasts()
         self.d.click('#fSave')
-        self.eq('原表單再按一次：附件在、沒多一則、提示已儲存', [self.server_files(pa['id']), len(self.server_posts()), self.toasts()[-1:]], [names, n0, ['已儲存']])
+        self.eq('原表單內容沒改直接再按：不跳確認框', self.d.texts('.ask-box'), [])
+        self.eq('原表單再按一次：附件在、沒多一則、提示已儲存',[self.server_files(pa['id']), len(self.server_posts()), self.toasts()[-1:]], [names, n0, ['已儲存']])
 
     def probe_lost_new(self):
         self.files_tmp()
@@ -913,6 +919,7 @@ class Flow(object):
         self.eq('重開的舊表單：不給存、附件還在', [self.obs()['err'], self.server_files(pa['id'])], [STALE_FORM, names])
         self.d.click('#fCancel')
         self.edit_row(pa)
+        self.answer()
         self.eq('取消再點編輯：拿到最新附件', self.obs()['form']['files'], names)
 
     def probe_lost_pin(self):
@@ -957,13 +964,18 @@ class Flow(object):
     def sent(self, action):
         return self.d.requests(action)
 
+    def answer(self, yes=True):
+        """回答「上一次儲存還沒確定」的確認框；框沒出現就會中斷（算失敗）。"""
+        self.d.click('[data-ask="%s"]' % ('yes' if yes else 'no'))
+
     def probe_late_edit(self):
         """取消 → 再編輯 → 晚寫入落地 → 只改標題存：附件不能被清掉。"""
         pa = self.lost_target()
         names = self.late_save(pa)
         self.d.click('#fCancel')
         self.edit_row(pa)
-        self.eq('晚寫入・再編輯：先確認上一次、表單帶到那次的附件', [self.toasts()[-1:], self.obs()['form']['files']], [[CONFIRMED], names])
+        self.answer()
+        self.eq('晚寫入・再編輯：先確認上一次、表單帶到那次的附件',[self.toasts()[-1:], self.obs()['form']['files']], [[CONFIRMED], names])
         self.d.land()
         title = '晚寫入後改標題 %d' % self.seed
         self.d.fill('#fTitle', title)
@@ -976,6 +988,7 @@ class Flow(object):
         names = self.late_save(pa)
         self.d.click('#fCancel')
         self.edit_row(pa)
+        self.answer()
         title = '第二次先存 %d' % self.seed
         self.d.fill('#fTitle', title)
         self.d.click('#fSave')
@@ -988,7 +1001,8 @@ class Flow(object):
         self.late_save(pa)
         self.d.click('[data-rmf="0"]')
         self.d.click('#fSave')
-        self.eq('原表單拿掉附件再按：提示已儲存', self.toasts()[-1:], ['已儲存'])
+        self.answer()
+        self.eq('原表單拿掉附件再按：提示已儲存',self.toasts()[-1:], ['已儲存'])
         self.d.land()
         self.eq('原表單拿掉附件再按：第一次晚落地也沒把附件加回去', self.server_files(pa['id']), [])
 
@@ -1005,6 +1019,7 @@ class Flow(object):
         self.toasts()
         self.d.fill('#fTitle', t2)
         self.d.click('#fSave')
+        self.answer()
         self.d.land()
         titles = [p['title'] for p in self.server_posts()]
         self.eq('新公告改內容再按、第一次晚落地：只多一則、是第二次的內容',
@@ -1026,6 +1041,7 @@ class Flow(object):
         self.d.fill('#fTitle', t2)
         self.d.click('#uAll')
         self.d.click('#fSave')
+        self.answer()
         self.d.land()
         titles = [p['title'] for p in self.server_posts()]
         self.eq('換表單重打：先停下、講明上一則已建立', [len(titles), titles.count(t1), titles.count(t2), self.d.texts('#fErr')], [n0 + 1, 1, 0, [NEW_CONFIRMED]])
@@ -1059,7 +1075,8 @@ class Flow(object):
         names = self.late_save(pa)
         self.d.click('#fCancel')
         self.d.click('[data-pin="%s"]' % pa['id'])
-        self.eq('晚寫入・按置頂：先確認上一次再置頂', self.toasts()[-1:], [CONFIRMED + '；' + self.pin_word(pa)])
+        self.answer()
+        self.eq('晚寫入・按置頂：先確認上一次再置頂',self.toasts()[-1:], [CONFIRMED + '；' + self.pin_word(pa)])
         self.d.land()
         self.eq('晚寫入・按置頂：第一次晚落地沒把置頂蓋回去', [self.post_by_id(pa['id'])['pinned'], self.server_files(pa['id'])], [not pa['pinned'], names])
 
@@ -1075,8 +1092,9 @@ class Flow(object):
         self.d.release()
         self.toasts()
         self.d.click(pin)
+        self.answer()
         self.d.land()
-        self.eq('結果不明後按置頂：置頂成功、附件在', [self.post_by_id(pa['id'])['pinned'], self.server_files(pa['id'])], [not pa['pinned'], names])
+        self.eq('結果不明後按置頂：置頂成功、附件在',[self.post_by_id(pa['id'])['pinned'], self.server_files(pa['id'])], [not pa['pinned'], names])
 
     def probe_late_unreachable(self):
         """後端不通：不開、不改；恢復後再按就開。"""
@@ -1086,13 +1104,16 @@ class Flow(object):
         self.d.click('#fCancel')
         self.d.fail('savePost')
         self.d.click(ed)
+        self.answer()
         self.eq('後端不通・按編輯：不開、有提示', [self.obs()['kind'], self.toasts()[-1:]], ['posts', [WAIT_EDIT]])
         n0 = self.sent('setPinned')
         self.d.click(pin)
+        self.answer()
         self.eq('後端不通・按置頂：不送、有提示', [self.sent('setPinned') - n0, self.toasts()[-1:]], [0, [WAIT_ACT]])
         self.d.fail(None)
         self.d.click(ed)
-        self.eq('後端恢復・再按編輯：開、附件在', self.obs()['form']['files'], names)
+        self.answer()
+        self.eq('後端恢復・再按編輯：開、附件在',self.obs()['form']['files'], names)
 
     def probe_late_refused(self):
         """重送一直被回絕：超過 6 分鐘改看清單並開放；手機時鐘被往後調不算。"""
@@ -1102,11 +1123,14 @@ class Flow(object):
         self.d.click('#fCancel')
         self.d.fail('savePost', code='BAD_REQ')
         self.d.click(ed)
+        self.answer()
         self.d.wall(10 * 60000)
         self.d.click(ed)
+        self.answer()
         self.eq('重送被回絕、只有手機時鐘跳了 10 分鐘：仍不開', self.obs()['kind'], 'posts')
         self.d.advance(5 * 60000)
         self.d.click(ed)
+        self.answer()
         self.eq('重送被回絕、實際過了 5 分鐘：仍不開', self.obs()['kind'], 'posts')
         self.d.advance(61000)
         self.toasts()
@@ -1123,10 +1147,12 @@ class Flow(object):
         self.d.fail('savePost')
         self.d.advance(5 * 60000)
         self.d.click(ed)
+        self.answer()
         self.d.advance(5 * 60000)
         n0 = self.sent('savePost')
         self.d.click(ed)
-        self.eq('重送不明後 5 分鐘：還是先重送、不開', [self.sent('savePost') - n0, self.obs()['kind']], [1, 'posts'])
+        self.answer()
+        self.eq('重送不明後 5 分鐘：還是先重送、不開',[self.sent('savePost') - n0, self.obs()['kind']], [1, 'posts'])
         self.d.advance(6 * 60000 + 1000)
         self.d.click(ed)
         self.eq('重送不明後超過 6 分鐘：開表單', self.obs()['kind'], 'form')
@@ -1142,9 +1168,363 @@ class Flow(object):
         self.d.click(ed)
         self.d.force(ed)
         self.d.click(pin)
-        self.eq('確認途中連點：只重送一次、置頂不送', [self.sent('savePost') - n0, self.sent('setPinned') - p0, self.toasts()[-1:]], [1, 0, [WAIT_ACT]])
+        self.eq('確認框開著時連點：還沒重送任何東西、置頂不送', [self.sent('savePost') - n0, self.sent('setPinned') - p0, len(self.d.texts('.ask-box'))], [0, 0, 1])
+        self.toasts()
+        self.answer()
+        self.d.force(ed)
+        self.d.click(pin)
+        self.eq('確認途中連點：只重送一次、置頂不送',[self.sent('savePost') - n0, self.sent('setPinned') - p0, self.toasts()[-1:]], [1, 0, [WAIT_ACT]])
         self.d.release()
         self.eq('確認完：開表單、附件在', self.obs()['form']['files'], names)
+
+    # ----- 重載後紀錄還在（sessionStorage）、認不出是不是同一次登入就不重送、重送前先問、下架放行 -----
+    def stored(self):
+        return json.loads(self.d.stored() or '[]')
+
+    def reload_row(self, pa):
+        self.d.reload('posts', TICKET)
+        self.open_row(pa['id'])
+
+    def probe_stored_lifecycle(self):
+        """送出當下就寫進分頁儲存區；成功或明確回絕才清；結果不明留著。"""
+        pa = self.lost_target()
+        self.open_posts()
+        self.edit_row(pa)
+        self.d.hold('savePost')
+        self.d.click('#fSave')
+        rec = self.stored()
+        self.eq('送出當下已寫進分頁儲存區', [len(rec), [r['post']['title'] for r in rec], all(r.get('reqId') for r in rec)], [1, [pa['title']], True])
+        self.d.release()
+        self.eq('存成功：紀錄清掉', self.stored(), [])
+        self.open_row(pa['id'])
+        self.d.click('[data-ed="%s"]' % pa['id'])
+        self.d.fail('savePost', code='BAD_REQ')
+        self.d.click('#fSave')
+        self.eq('明確回絕：紀錄清掉', self.stored(), [])
+        self.d.fail('savePost')
+        self.d.click('#fSave')
+        self.eq('結果不明：紀錄留著', len(self.stored()), 1)
+        self.d.fail('savePost', code='BAD_REQ')
+        self.d.click('#fSave')
+        self.eq('原表單再按被回絕：之前那次的紀錄還在', len(self.stored()), 1)
+
+    def reload_locked(self, label, pa, in_flight=False):
+        """內嵌版重載後（重新登入）：不重送、不開、不改；晚寫入落地、滿 6 分鐘後照清單開。"""
+        names = self.late_save(pa, release=not in_flight)
+        self.reload_row(pa)
+        self.toasts()
+        self.d.click('[data-ed="%s"]' % pa['id'])
+        self.d.click('[data-pin="%s"]' % pa['id'])
+        self.eq(label + '：不跳確認、不重送、不開、不改', [self.d.texts('.ask-box'), self.sent('savePost'), self.sent('setPinned'), self.obs()['kind'], self.toasts()],
+                [[], 0, 0, 'posts', [OTHER_LOGIN % 6] * 2])
+        self.d.land()
+        self.d.advance(6 * 60000 + 1000)
+        self.d.click('[data-ed="%s"]' % pa['id'])
+        self.eq(label + '：滿 6 分鐘後開表單、帶到晚寫入的附件、沒重送', [self.obs().get('form', {}).get('files'), self.sent('savePost')], [names, 0])
+        title = '重載後改標題 %d' % self.seed
+        self.d.fill('#fTitle', title)
+        self.d.click('#fSave')
+        self.eq(label + '：之後只改標題儲存，附件與標題都在', [self.server_files(pa['id']), self.post_by_id(pa['id'])['title']], [names, title])
+
+    def probe_reload_locked(self):
+        self.reload_locked('重載', self.lost_target())
+
+    def probe_reload_in_flight(self):
+        self.reload_locked('儲存中重載', self.lost_target(), in_flight=True)
+
+    def probe_reload_pin(self):
+        """重載後滿 6 分鐘才按置頂：置頂成功、晚寫入的附件在。"""
+        pa = self.lost_target()
+        names = self.late_save(pa)
+        self.reload_row(pa)
+        self.d.land()
+        self.d.advance(6 * 60000 + 1000)
+        self.d.click('[data-pin="%s"]' % pa['id'])
+        self.eq('重載滿 6 分鐘後置頂：成功、附件在、沒重送', [self.post_by_id(pa['id'])['pinned'], self.server_files(pa['id']), self.sent('savePost')],
+                [not pa['pinned'], names, 0])
+
+    def probe_reload_new(self):
+        """重載後有結果不明的新公告：先擋住、不建第二則。"""
+        n0 = len(self.server_posts())
+        t1, t2 = '重載新公告一 %d' % self.seed, '重載新公告二 %d' % self.seed
+        self.d.open('new', TICKET)
+        self.d.fill('#fTitle', t1)
+        self.d.click('#uAll')
+        self.d.hold('savePost', late=True)
+        self.d.click('#fSave')
+        self.d.reload('new', TICKET)
+        self.d.fill('#fTitle', t2)
+        self.d.click('#uAll')
+        self.d.click('#fSave')
+        self.eq('重載後換內容上架：先擋住、不送', [self.d.texts('#fErr'), self.sent('savePost')], [[OTHER_LOGIN % 6], 0])
+        self.d.land()
+        titles = [p['title'] for p in self.server_posts()]
+        self.eq('重載後新公告晚落地：只有那一則', [len(titles), titles.count(t1), titles.count(t2)], [n0 + 1, 1, 0])
+        self.d.advance(6 * 60000 + 1000)
+        self.d.click('#fSave')
+        self.eq('滿 6 分鐘後：先請主管看清單', [self.d.texts('#fErr'), self.sent('savePost')], [[NEW_EXPIRED], 0])
+        self.d.click('#fSave')
+        self.eq('看過清單再按才新增', len(self.server_posts()), n0 + 2)
+
+    def standalone_late(self, token, pa, release=True):
+        """獨立版：開 pa、加附件、儲存；前端逾時、後端還沒寫。回傳要寫的附件名單。"""
+        self.files_tmp()
+        self.d.open('standalone', token)
+        self.d.click('[data-ed="%s"]' % pa['id'])
+        self.d.upload(self.pdfs[:1])
+        self.d.hold('savePost', late=True)
+        self.d.click('#fSave')
+        if release:
+            self.d.release()
+        return [os.path.basename(self.pdfs[0])]
+
+    def probe_reload_same_login(self):
+        """獨立版重載（同一次登入）：第一次碰那一則先問，按確認才重送。"""
+        token, pa = self.admin_token(), self.lost_target()
+        names = self.standalone_late(token, pa)
+        self.d.reload('standalone', token)
+        self.toasts()
+        self.d.click('[data-ed="%s"]' % pa['id'])
+        self.eq('同一次登入重載後按編輯：先問、還沒送', [len(self.d.texts('.ask-box')), self.sent('savePost')], [1, 0])
+        self.answer()
+        self.eq('確認後：重送一次、開表單、附件在', [self.sent('savePost'), len(self.d.texts('#fTitle')), self.server_files(pa['id']), self.toasts()[-1:]], [1, 1, names, [CONFIRMED]])
+        self.d.land()
+        title = '同登入重載後改標題 %d' % self.seed
+        self.d.fill('#fTitle', title)
+        self.d.click('#fSave')
+        self.eq('晚落地後只改標題存：附件與標題都在', [self.server_files(pa['id']), self.post_by_id(pa['id'])['title']], [names, title])
+
+        self.eq('確認存好後：紀錄清掉', self.stored(), [])
+
+        pa = self.lost_target()
+        names = self.standalone_late(token, pa, release=False)     # 儲存還在送就重載
+        self.d.reload('standalone', token)
+        self.d.click('[data-pin="%s"]' % pa['id'])
+        self.answer()
+        self.d.land()
+        self.eq('同一次登入重載後置頂：確認後置頂、晚落地沒蓋回、附件在', [self.post_by_id(pa['id'])['pinned'], self.server_files(pa['id'])], [not pa['pinned'], names])
+
+        n0 = len(self.server_posts())
+        t1, t2 = '同登入新公告一 %d' % self.seed, '同登入新公告二 %d' % self.seed
+        self.d.open('standalone', token)
+        self.d.click('[data-at="new"]')
+        self.d.fill('#fTitle', t1)
+        self.d.click('#uAll')
+        self.d.hold('savePost', late=True)
+        self.d.click('#fSave')
+        self.d.reload('standalone', token)
+        self.d.click('[data-at="new"]')
+        self.d.fill('#fTitle', t2)
+        self.d.click('#uAll')
+        self.d.click('#fSave')
+        self.answer()
+        self.d.land()
+        titles = [p['title'] for p in self.server_posts()]
+        self.eq('同一次登入重載後的新公告：確認後只有那一則', [len(titles), titles.count(t1), titles.count(t2), self.d.texts('#fErr')], [n0 + 1, 1, 0, [NEW_CONFIRMED]])
+
+    def probe_other_login(self):
+        """換一次登入：不拿這次的憑證送上一次的內容；下架照常；滿 6 分鐘照清單。"""
+        pa = self.lost_target()
+        self.standalone_late(self.admin_token(), pa)
+        self.d.reload('standalone', self.admin_token())
+        self.toasts()
+        self.d.click('[data-ed="%s"]' % pa['id'])
+        self.d.click('[data-pin="%s"]' % pa['id'])
+        self.eq('換人登入：不問、不重送、不改', [self.d.texts('.ask-box'), self.sent('savePost'), self.sent('setPinned'), self.toasts()], [[], 0, 0, [OTHER_LOGIN % 6] * 2])
+        self.d.advance(6 * 60000 + 1000)
+        self.d.click('[data-ed="%s"]' % pa['id'])
+        self.eq('換人登入滿 6 分鐘：照清單開表單、沒重送', [len(self.d.texts('#fTitle')), self.sent('savePost'), self.stored()], [1, 0, []])
+
+        # 同一頁中途換了登入（另一個分頁登入覆蓋了憑證）：也一樣
+        pa = self.lost_target()
+        self.late_save(pa)
+        self.d.click('#fCancel')
+        self.d.set_token(self.admin_token())
+        n0 = self.sent('savePost')
+        self.toasts()
+        self.d.click('[data-ed="%s"]' % pa['id'])
+        self.eq('同一頁中途換登入：不問、不重送', [self.d.texts('.ask-box'), self.sent('savePost') - n0, self.toasts()], [[], 0, [OTHER_LOGIN % 6]])
+
+        # 確認框開著時才換登入：按確認也不送
+        pa = self.lost_target()
+        self.late_save(pa)
+        self.d.click('#fCancel')
+        self.d.click('[data-ed="%s"]' % pa['id'])
+        self.d.set_token(self.admin_token())
+        n0 = self.sent('savePost')
+        self.toasts()
+        self.answer()
+        self.eq('確認框開著時換登入：按確認也不送', [self.sent('savePost') - n0, self.obs()['kind'], self.toasts()], [0, 'posts', [OTHER_LOGIN % 6]])
+
+    def probe_decline(self):
+        """選「先不要」：不重送、不開、不改，之後不再問；滿 6 分鐘照清單。"""
+        pa = self.lost_target()
+        before = [pa['title'], [], pa['pinned']]
+
+        def now():
+            p = self.post_by_id(pa['id'])
+            return [p['title'], [f['name'] for f in p['files']], p['pinned']]
+        ed, pin = '[data-ed="%s"]' % pa['id'], '[data-pin="%s"]' % pa['id']
+        self.late_save(pa)              # 這次的請求永遠不落地＝其實沒寫進去
+        self.d.click('#fCancel')
+        n0, p0 = self.sent('savePost'), self.sent('setPinned')
+        self.toasts()
+        self.d.click(pin)
+        self.answer(False)
+        self.eq('先不要：不重送、不改', [self.sent('savePost') - n0, self.sent('setPinned') - p0, now(), self.toasts()], [0, 0, before, [DECLINED % 6]])
+        self.d.click(ed)
+        self.d.click(pin)
+        self.eq('先不要之後再按：不再問、仍鎖住', [self.d.texts('.ask-box'), self.sent('savePost') - n0, self.sent('setPinned') - p0, self.obs()['kind'], self.toasts()],
+                [[], 0, 0, 'posts', [DECLINED % 6] * 2])
+        self.d.advance(6 * 60000 + 1000)
+        self.d.click(ed)
+        self.eq('先不要滿 6 分鐘：照清單開表單、沒重送', [self.sent('savePost') - n0, self.obs().get('form', {}).get('files'), now()], [0, [], before])
+
+        token, pa = self.admin_token(), self.lost_target()
+        self.standalone_late(token, pa)
+        self.d.click('#fCancel')
+        self.d.click('[data-ed="%s"]' % pa['id'])
+        self.answer(False)
+        self.d.reload('standalone', token)
+        self.toasts()
+        self.d.click('[data-ed="%s"]' % pa['id'])
+        self.eq('先不要之後重載：不再問、不重送', [self.d.texts('.ask-box'), self.sent('savePost'), self.toasts()], [[], 0, [DECLINED % 6]])
+
+        # 原表單改了內容再按、選先不要：這次打的也不送
+        pa = self.lost_target()
+        self.late_save(pa)
+        self.d.fill('#fTitle', '不該送出 %d' % self.seed)
+        n0 = self.sent('savePost')
+        self.d.click('#fSave')
+        self.answer(False)
+        self.eq('原表單改內容後選先不要：不送、表單講明', [self.sent('savePost') - n0, self.d.texts('#fErr'), self.post_by_id(pa['id'])['title']], [0, [DECLINED % 6], pa['title']])
+
+    def probe_ask_text(self):
+        """確認框寫明那次的內容與和清單的差別；不用瀏覽器原生對話框。"""
+        self.files_tmp()
+        name = os.path.basename(self.pdfs[0])
+        pa = self.lost_target()
+        self.open_posts()
+        self.edit_row(pa)
+        self.d.upload(self.pdfs[:1])
+        self.d.click('#fSave')
+        self.open_posts()
+        self.edit_row(pa)
+        title = '放棄掉的標題 %d' % self.seed
+        self.d.click('[data-rmf="0"]')
+        self.d.fill('#fTitle', title)
+        self.d.hold('savePost', late=True)
+        self.d.click('#fSave')
+        self.d.release()
+        self.d.click('#fCancel')
+        self.d.events()
+        self.d.click('[data-pin="%s"]' % pa['id'])
+        text = (self.d.texts('.ask-box') or [''])[0]
+        want = ['上一次按儲存的結果還沒確定', '那次要存的內容', '標題：' + title, '附件：0 個', '和目前清單的差別',
+                '標題：目前「%s」，那次「%s」' % (pa['title'], title), '會移除附件：' + name]
+        self.eq('確認框寫明內容與差別', [w for w in want if w not in text], [])
+        self.eq('確認框兩個按鈕、沒用原生對話框', [self.d.texts('.ask-box button'), self.d.events()['confirms']], [['確認存入那次內容', '先不要'], []])
+        self.answer(False)
+        self.eq('先不要：附件與標題原樣', [self.server_files(pa['id']), self.post_by_id(pa['id'])['title']], [[name], pa['title']])
+
+    def probe_ask_too_late(self):
+        """確認框放到超過 6 分鐘才按確認：不重送，照清單。"""
+        pa = self.lost_target()
+        self.late_save(pa)
+        self.d.click('#fCancel')
+        self.d.click('[data-ed="%s"]' % pa['id'])
+        self.d.advance(6 * 60000 + 1000)
+        n0 = self.sent('savePost')
+        self.toasts()
+        self.answer()
+        self.eq('確認框放太久：不重送、有說明、開清單上的表單', [self.sent('savePost') - n0, self.toasts()[:1], self.obs()['kind']],
+                [0, ['已超過 6 分鐘，沒有重送，以清單為準'], 'form'])
+
+    def probe_off_while_unsure(self):
+        """儲存中、結果不明都能下架；晚寫入落地後仍是下架；重新上架照擋。"""
+        pa = self.lost_target()
+        off = '[data-off="%s"]' % pa['id']
+        names = self.late_save(pa, release=False)
+        self.d.click('#fCancel')
+        self.d.set_confirm(True)
+        n0 = self.sent('setPublished')
+        self.toasts()
+        self.d.click(off)
+        self.eq('儲存中下架：送出且成功', [self.sent('setPublished') - n0, self.toasts()[-1:]], [1, ['已下架並封存']])
+        self.d.release()
+        self.d.land()
+        p = self.post_by_id(pa['id'])
+        self.eq('晚寫入落地：仍是下架、內容是那次的', [p['status']['state'], [f['name'] for f in p['files']]], ['off', names])
+
+        pa = self.lost_target()
+        off = '[data-off="%s"]' % pa['id']
+        self.late_save(pa)
+        self.d.click('#fCancel')
+        n0 = self.sent('setPublished')
+        self.d.click(off)
+        self.eq('結果不明下架：不問、直接送', [self.d.texts('.ask-box'), self.sent('setPublished') - n0, self.post_by_id(pa['id'])['status']['state']], [[], 1, 'off'])
+        self.d.click('[data-af="off"]')
+        self.open_row(pa['id'])
+        n0 = self.sent('setPublished')
+        self.d.click('[data-re="%s"]' % pa['id'])
+        self.eq('結果不明重新上架：先問', len(self.d.texts('.ask-box')), 1)
+        self.answer(False)
+        self.eq('重新上架選先不要：沒送', [self.sent('setPublished') - n0, self.post_by_id(pa['id'])['status']['state']], [0, 'off'])
+
+    def probe_storage_broken(self):
+        """分頁儲存區不能用：退回只放記憶體，畫面照常。"""
+        pa = self.lost_target()
+        ed = '[data-ed="%s"]' % pa['id']
+        self.files_tmp()
+        self.open_posts()
+        self.d.storage_break(True)
+        self.edit_row(pa)
+        self.d.upload(self.pdfs[:1])
+        self.d.hold('savePost', late=True)
+        self.d.click('#fSave')
+        self.d.release()
+        self.d.click('#fCancel')
+        self.d.click(ed)
+        self.answer()
+        self.eq('儲存區丟例外：同一頁照樣先問再確認', self.obs().get('form', {}).get('files'), [os.path.basename(self.pdfs[0])])
+        self.reload_row(pa)
+        self.d.click(ed)
+        self.eq('儲存區丟例外：重載後畫面照常可編輯', self.obs()['kind'], 'form')
+
+    def probe_storage_junk(self):
+        """儲存區內容壞掉或過期：照常開、不擋。"""
+        pa = self.lost_target()
+        good = {'title': 't', 'units': [], 'files': []}
+        junk = ['{壞', '"abc"', 'null', '{}', '[null]', '[{"reqId":1}]', json.dumps([{'reqId': 'x', 'sent': 0, 'post': dict(good, id=pa['id'])}]),
+                json.dumps([{'reqId': 'x', 'sent': 9e15, 'post': dict(good, id=pa['id'], files=[None])}])]
+        bad = []
+        for text in junk:
+            self.open_posts()
+            self.d.storage_set(text)
+            self.reload_row(pa)
+            self.d.click('[data-ed="%s"]' % pa['id'])
+            if self.obs()['kind'] != 'form':
+                bad.append(text)
+        self.eq('儲存區壞內容／過期紀錄：照常開表單', bad, [])
+
+    def probe_reload_clock(self):
+        """重載前手機時鐘被往回調：當成剛送出；超過 6 分鐘的紀錄重載時丟掉。"""
+        pa = self.lost_target()
+        ed = '[data-ed="%s"]' % pa['id']
+        self.late_save(pa)
+        self.d.wall(-10 * 60000)
+        self.reload_row(pa)
+        self.toasts()
+        self.d.click(ed)
+        self.eq('時鐘往回調後重載：仍鎖住', [self.obs()['kind'], self.toasts()[-1:]], ['posts', [OTHER_LOGIN % 6]])
+        pa = self.lost_target()
+        ed = '[data-ed="%s"]' % pa['id']
+        self.late_save(pa)
+        self.d.advance(6 * 60000 + 1000)
+        self.reload_row(pa)
+        self.eq('超過 6 分鐘重載：紀錄丟掉', self.stored(), [])
+        self.d.click(ed)
+        self.eq('超過 6 分鐘重載：直接開表單', self.obs()['kind'], 'form')
 
     def probe_request_order(self):
         """沒有結果不明時，編輯儲存、置頂、下架送的請求跟以前一樣，一個不多。"""
@@ -1507,7 +1887,11 @@ class Flow(object):
                      self.probe_lost_resend, self.probe_lost_new, self.probe_lost_reopened, self.probe_lost_pin,
                      self.probe_late_edit, self.probe_late_second_first, self.probe_late_remove, self.probe_late_new,
                      self.probe_late_new_other, self.probe_late_new_expired, self.probe_late_pin, self.probe_pin_while_saving, self.probe_late_unreachable,
-                     self.probe_late_refused, self.probe_late_settle_unknown, self.probe_late_double_click, self.probe_request_order]
+                     self.probe_late_refused, self.probe_late_settle_unknown, self.probe_late_double_click, self.probe_request_order,
+                     self.probe_stored_lifecycle, self.probe_reload_locked, self.probe_reload_in_flight, self.probe_reload_pin,
+                     self.probe_reload_new, self.probe_reload_same_login, self.probe_other_login, self.probe_decline,
+                     self.probe_ask_text, self.probe_ask_too_late, self.probe_storage_broken, self.probe_storage_junk,
+                     self.probe_reload_clock, self.probe_off_while_unsure]
         for fn in todo:
             try:
                 fn()

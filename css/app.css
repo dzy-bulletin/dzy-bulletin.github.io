@@ -320,6 +320,12 @@ textarea.inp{min-height:120px;resize:vertical}
 .bf-add:hover{background:#f3f7fd}
 .bf-file:focus-visible+.bf-add{outline:2px solid var(--brand);outline-offset:2px}
 .bf-file:disabled+.bf-add{opacity:.55;pointer-events:none;cursor:default}
+/* 頁面內的確認框（上一次儲存還沒確定）：獨立網址與嵌入版共用，不能用 .mask（嵌入版的 .mask 是整頁排版） */
+.ask-mask{position:fixed;inset:0;z-index:90;background:rgba(20,20,20,.45);display:flex;align-items:center;justify-content:center;padding:16px}
+.ask-box{background:var(--card);color:var(--ink);border-radius:18px;width:100%;max-width:420px;max-height:85vh;overflow:auto;overscroll-behavior:contain;padding:18px 16px;box-shadow:0 10px 40px rgba(0,0,0,.25);font-size:calc(14px * var(--fz));overflow-wrap:anywhere}
+.ask-box h2{font-size:calc(17px * var(--fz));margin:0 0 8px}
+.ask-box ul{margin:4px 0 10px;padding-left:20px}
+.ask-acts{display:flex;flex-direction:column;gap:8px;margin-top:12px}
 .bf-tg{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:16px;padding:12px 0;border-top:1px solid #f0f0f2;border-bottom:1px solid #f0f0f2;cursor:pointer}
 .bf-tg b{display:block;font-size:calc(16px * var(--fz))}
 .bf-tg small{display:block;color:var(--sub);font-size:calc(13px * var(--fz))}

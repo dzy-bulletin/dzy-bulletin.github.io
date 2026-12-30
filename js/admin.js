@@ -22,28 +22,122 @@ var Admin = (function () {
   // 計時用單調時鐘：手機校時、手動改時間不會讓等待提早結束或永遠不結束
   function ticks() { return typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now(); }
   function newReqId() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 10); }
+
+  // 紀錄也放 sessionStorage：管理系統切「公告／公告管理／新增公告」是整頁重載。送出當下就寫、拿到確定結果才清。
+  // 只存那次送出的快照（標題、內文、附件編號與檔名）與送出者；存不了或內容壞掉就只靠記憶體
+  var LOST_KEY = 'dzyb_lost';
+  // 送出者＝這次登入的管理憑證末段（前端拿不到帳號；重新登入就換一個，嵌在管理系統裡每次重載都會重新登入）。
+  // 不是同一次登入送的，認不出是不是同一人，一律不拿現在的憑證幫他重送
+  function who(){ return String(UI.store.get('atoken') || '').slice(-24); }
+  function readStore() {
+    try {
+      var list = JSON.parse(sessionStorage.getItem(LOST_KEY) || '[]');
+      return !Array.isArray(list) ? [] : list.filter(function (r) {
+        var p = r && r.post;
+        return !!p && str(r.reqId) && typeof r.sent === 'number' && str(p.title) && Array.isArray(p.units) && Array.isArray(p.files) && p.files.every(Boolean);
+      });
+    } catch (e) { return []; }
+  }
+  function writeStore(list) {
+    try { if (list.length) sessionStorage.setItem(LOST_KEY, JSON.stringify(list)); else sessionStorage.removeItem(LOST_KEY); } catch (e) {}
+  }
+  function forget(reqId) { writeStore(readStore().filter(function (r) { return r.reqId !== reqId; })); }
+  function remember(rec) {
+    var list = readStore().filter(function (r) { return r.reqId !== rec.reqId; });
+    list.push({ post: rec.post, reqId: rec.reqId, by: rec.by, no: rec.no, sent: Date.now() - (ticks() - rec.at) });
+    writeStore(list);
+  }
+  // 整頁重載後：還留著的紀錄＝那次的結果沒有人收到
+  function loadLost() {
+    var list = readStore().map(function (r) { r.sent = Math.min(r.sent, Date.now()); return r; })   // 時鐘被往回調：當成剛送出（寧可多等）
+      .filter(function (r) { return Date.now() - r.sent <= SETTLE_MS; });
+    writeStore(list);                                       // 順手清掉過期的
+    list.forEach(function (r) {
+      var rec = { post: r.post, reqId: r.reqId, by: r.by, no: r.no, at: ticks() - (Date.now() - r.sent) };
+      if (str(r.post.id)) { a.lost[r.post.id] = rec; a.unsure[r.post.id] = 1; } else a.lostNew = rec;
+    });
+  }
+
   function clearRec(rec) {
     if (rec.post.id && a.lost[rec.post.id] === rec) delete a.lost[rec.post.id];
     if (a.lostNew === rec) a.lostNew = null;
     if (a.pend === rec) a.pend = null;
+    forget(rec.reqId);
   }
-  // 把那次送出的內容確認下來。ok 且有 data＝後端回了；ok 沒有 data＝等超過上限、之後改看清單；不 ok＝還沒確定，什麼都不要改
-  function settle(rec) {
+  function over(rec) { return ticks() - rec.at > SETTLE_MS; }
+  function minutesLeft(rec) { return Math.max(1, Math.ceil((SETTLE_MS - (ticks() - rec.at)) / 60000)); }
+  // 把那次送出的內容確認下來（重送前先問）。ok 且有 data＝後端回了；ok 沒有 data＝等超過上限、之後改看清單；
+  // 不 ok＝還沒確定，什麼都不要改（code：DECLINED＝選了先不要，之後不再問、等滿時間改看清單；OTHER＝不是這次登入送的；其他＝重送沒成）
+  function settle(rec, note) {
     if (!rec) return Promise.resolve({ ok: true });
-    if (rec.busy) return rec.busy;                          // 重送還在路上（連點、編輯後馬上按置頂）：等同一個結果
-    if (ticks() - rec.at > SETTLE_MS) { clearRec(rec); return Promise.resolve({ ok: true }); }
-    var t = ticks();
-    rec.busy = API.admin('savePost', { post: rec.post, reqId: rec.reqId }).then(function (r) {
-      rec.busy = null;
-      if (r.ok && !(r.data && goodPost(r.data.post))) r = { ok: false, code: 'BAD_DATA' };
-      if (r.ok) {
-        clearRec(rec); a.dirty = true;
-        if (a.data) a.data.posts.forEach(function (x) { if (x.id === r.data.post.id) Object.assign(x, r.data.post); });
-      } else if (!REFUSED[r.code]) rec.at = t;              // 這次重送自己也可能晚寫入：從它送出時重新起算
-      return r;
-    });
+    if (rec.busy) return rec.busy;                          // 正在問或重送在路上（連點、編輯後馬上按置頂）：等同一個結果
+    if (over(rec)) { clearRec(rec); return Promise.resolve({ ok: true }); }
+    if (rec.by !== who()) return Promise.resolve({ ok: false, code: 'OTHER', left: minutesLeft(rec) });
+    var declined = function () { return { ok: false, code: 'DECLINED', left: minutesLeft(rec) }; };
+    if (rec.no) return Promise.resolve(declined());
+    if (asking) return Promise.resolve({ ok: false, code: 'ASKING' });   // 已經有一個確認框開著
+    var end = function () { rec.busy = null; };
+    rec.busy = ask(rec, note).then(function (yes) {
+      if (!yes) { rec.no = true; if (!over(rec)) remember(rec); return declined(); }
+      if (over(rec)) { clearRec(rec); UI.toast('已超過 6 分鐘，沒有重送，以清單為準'); return { ok: true }; }   // 確認框放太久
+      if (rec.by !== who()) return { ok: false, code: 'OTHER', left: minutesLeft(rec) };
+      var was = rec.at, t = ticks();
+      rec.at = t; remember(rec);                             // 重送自己也可能晚寫入、也可能送到一半重載：先記
+      return API.admin('savePost', { post: rec.post, reqId: rec.reqId }).then(function (r) {
+        if (r.ok && !(r.data && goodPost(r.data.post))) r = { ok: false, code: 'BAD_DATA' };
+        if (r.ok) {
+          clearRec(rec); a.dirty = true;
+          if (a.data) a.data.posts.forEach(function (x) { if (x.id === r.data.post.id) Object.assign(x, r.data.post); });
+        } else if (REFUSED[r.code]) { rec.at = was; remember(rec); }   // 被回絕＝這次沒寫：時間照原本那次算
+        return r;
+      });
+    }).then(function (s) { end(); return s; }, function (e) { end(); throw e; });
     return rec.busy;
   }
+  function whyNot(s, other) {
+    if (s.code === 'DECLINED') return '先不存入。約 ' + s.left + ' 分鐘後再操作，屆時以清單為準';
+    if (s.code === 'OTHER') return '上一次按儲存的結果還沒確定（重新載入或換人登入前送出的），約 ' + s.left + ' 分鐘後再操作';
+    return other;
+  }
+  // 那次的內容和目前清單上那一則差在哪
+  function changes(x, cur) {
+    var out = [], files = function (p) { return p.files.map(function (f) { return f.id; }); };
+    var units = function (p) { return unitText({ units: L.normUnits(p.units) }); };
+    var date = function (v) { return v ? L.fmtMD(v) : '不自動下架'; };
+    if (String(x.title).trim() !== String(cur.title).trim()) out.push('標題：目前「' + cur.title + '」，那次「' + String(x.title).trim() + '」');
+    if (String(x.body || '').trim() !== String(cur.body || '').trim()) out.push('內容文字不同');
+    if (units(x) !== units(cur)) out.push('顯示單位：目前 ' + units(cur) + '，那次 ' + units(x));
+    if (x.publishOn !== cur.publishOn) out.push('上架日：目前 ' + L.fmtMD(cur.publishOn) + '，那次 ' + L.fmtMD(x.publishOn));
+    if ((x.expiresOn || '') !== (cur.expiresOn || '')) out.push('到期日：目前 ' + date(cur.expiresOn) + '，那次 ' + date(x.expiresOn));
+    if (!!x.pinned !== !!cur.pinned) out.push('置頂：目前' + (cur.pinned ? '有' : '沒有') + '，那次' + (x.pinned ? '有' : '沒有'));
+    var had = files(cur), got = files(x);
+    cur.files.forEach(function (f) { if (got.indexOf(f.id) < 0) out.push('會移除附件：' + f.name); });
+    x.files.forEach(function (f) { if (had.indexOf(f.id) < 0) out.push('會新增附件：' + f.name); });
+    return out.length ? out : ['和目前清單上的內容相同'];
+  }
+  // 頁面內的確認框（不用瀏覽器的 confirm）：掛在 body 上，清單在背後重畫也不會把它洗掉
+  var asking = null;
+  function ask(rec, note) {
+    var x = rec.post, cur = x.id && a.data ? a.data.posts.filter(function (p) { return p.id === x.id; })[0] : null;
+    var li = function (list) { return '<ul>' + list.map(function (t) { return '<li>' + esc(t) + '</li>'; }).join('') + '</ul>'; };
+    var m = document.createElement('div');
+    m.className = 'ask-mask';
+    m.innerHTML = '<div class="ask-box" role="dialog" aria-modal="true" aria-label="上一次按儲存的結果還沒確定"><h2>上一次按儲存的結果還沒確定</h2>' +
+      '<div>那次要存的內容</div>' +
+      li(['標題：' + String(x.title).trim(), '附件：' + x.files.length + ' 個' + (x.files.length ? '（' + x.files.map(function (f) { return f.name; }).join('、') + '）' : '')]) +
+      (cur ? '<div>和目前清單的差別</div>' + li(changes(x, cur)) : '<div class="hint">' + (x.id ? '目前清單上找不到這一則' : '這是一則新公告，還不確定有沒有建立') + '</div>') +
+      (note ? '<div>' + esc(note) + '</div>' : '') +
+      '<div class="ask-acts"><button type="button" class="btn primary" data-ask="yes">確認存入那次內容</button>' +
+      '<button type="button" class="btn ghost" data-ask="no">先不要</button></div></div>';
+    document.body.appendChild(m);
+    return new Promise(function (done) {
+      asking = function (yes) { asking = null; m.remove(); done(yes); };
+      m.querySelector('[data-ask="yes"]').onclick = function () { if (asking) asking(true); };
+      m.querySelector('[data-ask="no"]').onclick = function () { if (asking) asking(false); };
+      m.querySelector('[data-ask="no"]').focus();             // 焦點移進框內：按 Enter 不會再觸發背後的鈕
+    });
+  }
+  loadLost();
 
   // 回條作廢。rxBusy 記的是「在等哪一號請求」，清掉或換號後，舊請求回來對不上就不收
   function dropReceipts() { a.receipts = {}; a.rxBusy = {}; a.rxErr = {}; }
@@ -411,16 +505,19 @@ var Admin = (function () {
       };
       var send = function () {
       var t0 = ticks(), snap = JSON.parse(JSON.stringify(post));   // 重送要逐字相同：送出當下留快照
+      var mine0 = { post: snap, reqId: rid, by: who(), at: t0 };
+      var earlier = [a.lost[post.id], a.lostNew, a.pend].filter(function (x) { return x && x.reqId === rid; })[0];   // 同一個 reqId 之前送過、還沒確定的那次
+      remember(mine0);                                        // 送出當下就記：回應回來前整頁重載也救得到
       API.admin('savePost', { post: post, reqId: rid }).then(function (r) {
         a.savingId = '';   // 回應到了（不論成敗）：之後只剩重抓清單，不用再擋置頂／上下架
         if (r.ok && !(r.data && goodPost(r.data.post))) r = { ok: false, code: 'BAD_DATA' };
         if (!r.ok) {
           var lost = !REFUSED[r.code];
           if (lost) {
-            var rec = { post: snap, reqId: rid, at: t0 };
-            if (post.id) a.lost[post.id] = rec; else a.lostNew = rec;
-            if (a.draft === d) a.pend = rec;
-          }
+            if (post.id) a.lost[post.id] = mine0; else a.lostNew = mine0;
+            if (a.draft === d) a.pend = mine0;
+          } else if (earlier) remember(earlier);              // 這次被回絕，不代表之前那次沒寫：留著
+          else forget(rid);                                   // 明確回絕＝確定沒寫
           if (lost && post.id) {
             a.unsure[post.id] = (a.unsure[post.id] || 0) + 1;
             if (a.draft === d) a.seen = a.unsure[post.id];   // 原表單再按一次是安全的：內容沒改就是同一份、同一個 reqId
@@ -435,6 +532,7 @@ var Admin = (function () {
           return;
         }
         [a.lost[r.data.post.id], a.lostNew, a.pend].forEach(function (rec) { if (rec && rec.reqId === rid) clearRec(rec); });
+        forget(rid);
         // 先把存好的內容（含附件）寫回手上的清單：清單重抓失敗時，再點「編輯」帶到的也不會是舊附件
         if (a.data) a.data.posts.forEach(function (x) { if (x.id === r.data.post.id) Object.assign(x, r.data.post); });
         var st = r.data.post.status.state;
@@ -463,8 +561,8 @@ var Admin = (function () {
       if (!pend || (own && JSON.stringify(pend.post) === JSON.stringify(post))) return send();
       var stop = function (msg) { finish(); var er = UI.$('fErr'); if (er && a.draft === d) er.textContent = msg; else UI.toast(msg); };
       // 內容改過就不能拿同一個 reqId 直接送（原請求晚到會蓋回去）：先把上一次確認下來
-      settle(pend).then(function (s) {
-        if (!s.ok) { if (s.code === 'AUTH') return finish(); return stop('上一次儲存的結果還沒確定，這次先不送。請稍後再按一次'); }
+      settle(pend, own ? '確認後會先存入上一次的內容，再存這次的修改。' : '確認後只存入上一次那則，這次打的內容先不送。').then(function (s) {
+        if (!s.ok) { if (s.code === 'AUTH') return finish(); return stop(whyNot(s, '上一次儲存的結果還沒確定，這次先不送。請稍後再按一次')); }
         if (!own) {                                             // 別張表單送過的新公告：先讓主管看清單，免得同一則建兩次
           refresh();
           return stop(s.data ? '上一次按上架的公告已確認建立。請先到清單確認，還要再新增一則就再按一次' : '上一次按上架的結果一直沒有確定。請先到清單確認有沒有那一則，要新增就再按一次');
@@ -578,9 +676,12 @@ var Admin = (function () {
   /* ---------- 事件 ---------- */
   function act(btn, action, payload, okMsg, confirmMsg) {
     var id = payload.postId;
-    // 這則的儲存還在送：現在改置頂／上下架，會被那次儲存稍後的寫入蓋掉
-    if (id && a.saving && a.savingId === id) { UI.toast('這則還在儲存中，請等結果出來再按一次'); return; }
-    var rec = id && a.lost[id];
+    // 下架一律放行（緊急下架不能等；後端儲存不動上下架欄位，晚寫入蓋不回去）。
+    // 置頂會被晚寫入蓋掉、重新上架會把還沒確定的舊內容推給同仁：這兩個照擋
+    var hold = !(action === 'setPublished' && payload.on === false);
+    // 這則的儲存還在送：現在改，會被那次儲存稍後的寫入蓋掉
+    if (hold && id && a.saving && a.savingId === id) { UI.toast('這則還在儲存中，請等結果出來再按一次'); return; }
+    var rec = hold && id && a.lost[id];
     // 正在確認上一次儲存（多半是剛按了編輯）：這時改置頂，接著開出來的表單會帶舊的置頂狀態蓋回去
     if (rec && rec.busy) { UI.toast('這則上一次儲存的結果還沒確定，請稍後再按一次'); return; }
     if (confirmMsg && !confirm(confirmMsg)) return;
@@ -602,7 +703,7 @@ var Admin = (function () {
     if (!rec) return go();
     // 這則有結果不明的儲存：先確認下來再改，否則那次晚寫入會把置頂蓋回去
     settle(rec).then(function (s) {
-      if (!s.ok) { done(); if (s.code !== 'AUTH') UI.toast('這則上一次儲存的結果還沒確定，請稍後再按一次'); return; }
+      if (!s.ok) { done(); if (s.code !== 'AUTH') UI.toast(whyNot(s, '這則上一次儲存的結果還沒確定，請稍後再按一次')); return; }
       if (s.data) okMsg = '上一次按儲存的內容已確認存好；' + okMsg;
       go();
     }).then(null, function (e) { done(); console.error(e); });
@@ -627,7 +728,7 @@ var Admin = (function () {
     // 等待中人已經走到別的地方（開別則、換分頁、關面板）：不把他拉回來
     var gone = function () { return a.draft !== from || a.tab !== tab || (a.embed && a.expand !== id) || !UI.sheetOpen(); };
     settle(rec).then(function (s) {
-      if (!s.ok) { end(); if (s.code !== 'AUTH') UI.toast('這則上一次儲存的結果還沒確定，先不開放編輯。請稍後再按「編輯」'); return; }
+      if (!s.ok) { end(); if (s.code !== 'AUTH') UI.toast(whyNot(s, '這則上一次儲存的結果還沒確定，先不開放編輯。請稍後再按「編輯」')); return; }
       if (s.data) UI.toast('上一次按儲存的內容已確認存好');
       if (gone()) return end();                             // 重讀會重畫，關掉的面板會被叫回來
       return load(true, true).then(function (r) {

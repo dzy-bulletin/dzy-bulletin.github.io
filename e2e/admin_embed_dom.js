@@ -23,6 +23,7 @@ class El {
   }
   get id() { return this.attrs.id || ''; }
   get className() { return this.attrs.class || ''; }
+  set className(v) { this.attrs.class = String(v); }
   get classList() {
     const list = () => this.className.split(/\s+/).filter(Boolean);
     return {
@@ -101,9 +102,26 @@ function parse(html, root) {
 let S = null;       // 目前分頁
 let inflight = 0;
 
-function newPage(view, ticket) {
+// 分頁的 sessionStorage：整頁重載（op reload）沿用同一個；broken＝每個操作都丟例外
+function sessionStore() {
+  const m = new Map();
+  const s = { broken: false, m };
+  const guard = () => { if (s.broken) throw new Error('儲存區不能用'); };
+  s.api = {
+    getItem: (k) => { guard(); return m.has(k) ? m.get(k) : null; },
+    setItem: (k, v) => { guard(); m.set(k, String(v)); },
+    removeItem: (k) => { guard(); m.delete(k); },
+    clear: () => { guard(); m.clear(); }
+  };
+  return s;
+}
+
+// carry＝重載時帶到新分頁的東西：分頁儲存區、時鐘偏移、還卡在後端路上的請求（舊分頁等回應的那些 promise 就此作廢）
+function newPage(view, ticket, carry) {
   const events = { toasts: [], confirms: [] };
   const page = { events, confirm: true, clip: '', clipFail: false, clipHang: false, clipWaiting: [], legacyOk: false, lastTa: null, mono: 0, hold: null, held: [], late: [], fail: null, requests: [] };
+  page.session = carry ? carry.session : sessionStore();
+  if (carry) { page.late = carry.late; page.mono = carry.mono; }
   const fixed = {};
   ['sheet', 'mask', 'viewer', 'vbody', 'vname', 'vclose', 'toast', 'app', 'meBar', 'foot'].forEach((id) => { fixed[id] = new El('div', { id }); });
   fixed.toast.onText = (t) => events.toasts.push(t);
@@ -157,7 +175,7 @@ function newPage(view, ticket) {
 
   const ctx = {
     console: { log: console.error, warn: console.error, error: (e) => process.stderr.write('[前端 console.error] ' + String(e).slice(0, 100) + '\n') }, setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, URL, URLSearchParams, AbortController, FileReader,
-    fetch: fakeFetch, document, localStorage: storage(), sessionStorage: storage(), isSecureContext: true,
+    fetch: fakeFetch, document, localStorage: storage(), sessionStorage: page.session.api, isSecureContext: true,
     performance: { now: () => Number(process.hrtime.bigint() / 1000000n) + page.mono },
     navigator: { clipboard: { writeText: (t) => { if (page.clipHang) return new Promise((ok, no) => page.clipWaiting.push({ no, ok: () => { page.clip = t; ok(); } })); if (page.clipFail) return Promise.reject(new Error('擋')); page.clip = t; return Promise.resolve(); } } },
     location: { hostname: 'localhost', search: '?mode=cloud&api=' + API + '/' + (view === 'standalone' ? '' : '&embed=dzy&view=' + view), pathname: '/index.html', origin: 'http://localhost', reload() {} },
@@ -171,10 +189,11 @@ function newPage(view, ticket) {
   vm.createContext(ctx);
   // 撥快時間（op advance）：只影響這個分頁裡的 Date.now
   vm.runInContext('(function () { var n = Date.now; window.__skew = 0; Date.now = function () { return n() + window.__skew; }; })()', ctx);
+  if (carry) ctx.__skew = carry.skew;
   ['js/config.js', 'js/logic.js', 'js/ui.js', 'js/api.js', 'js/admin.js'].forEach((f) => {
     vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8'), ctx, { filename: path.join(ROOT, f) });
   });
-  page.ctx = ctx; page.sheet = fixed.sheet;
+  page.ctx = ctx; page.sheet = fixed.sheet; page.body = body;
   S = page;
   // standalone＝獨立網址的舊版面：ticket 放的是通行碼登入拿到的管理憑證
   if (view === 'standalone') vm.runInContext('UI.store.set("atoken", ' + JSON.stringify(ticket) + '); Admin.open()', ctx);
@@ -199,13 +218,18 @@ function fire(el, type) {
 }
 
 function find(sel, nth) {
-  const e = S.sheet.querySelectorAll(sel)[nth || 0];
+  const e = S.sheet.querySelectorAll(sel)[nth || 0] || S.body.querySelectorAll(sel)[nth || 0];   // body＝掛在面板外的確認框
   if (!e) throw new Error('畫面上找不到 ' + sel);
   return e;
 }
 
 async function handle(c) {
   if (c.op === 'open') newPage(c.view, c.ticket);
+  else if (c.op === 'reload') newPage(c.view, c.ticket, { session: S.session, late: S.late, mono: S.mono, skew: S.ctx.__skew });
+  else if (c.op === 'token') vm.runInContext('UI.store.set("atoken", ' + JSON.stringify(c.value) + ')', S.ctx);
+  else if (c.op === 'storageBreak') S.session.broken = c.on;
+  else if (c.op === 'storageSet') S.session.m.set('dzyb_lost', c.text);
+  else if (c.op === 'stored') { await idle(); return S.session.m.has('dzyb_lost') ? S.session.m.get('dzyb_lost') : null; }
   else if (c.op === 'click') {
     const e = find(c.sel, c.nth);
     if (!e.disabled) {
@@ -238,7 +262,8 @@ async function handle(c) {
     return !!find(c.sel).probeMark;
   } else if (c.op === 'texts') {
     await idle();
-    return S.sheet.querySelectorAll(c.sel).map((e) => e.textContent);
+    const hit = S.sheet.querySelectorAll(c.sel);
+    return (hit.length ? hit : S.body.querySelectorAll(c.sel)).map((e) => e.textContent);
   } else if (c.op === 'press') {
     const e = find(c.sel, c.nth);
     if (typeof e.onkeydown === 'function') e.onkeydown({ key: c.key === 'Space' ? ' ' : c.key, preventDefault() {} });
