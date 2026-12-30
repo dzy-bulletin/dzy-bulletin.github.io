@@ -106,12 +106,13 @@ let inflight = 0;
 function sessionStore() {
   const m = new Map();
   const s = { broken: false, m };
-  const guard = () => { if (s.broken) throw new Error('儲存區不能用'); };
+  // broken＝true 全部丟例外；'set'／'remove' 只有那一種操作丟
+  const guard = (op) => { if (s.broken === true || s.broken === op) throw new Error('儲存區不能用'); };
   s.api = {
-    getItem: (k) => { guard(); return m.has(k) ? m.get(k) : null; },
-    setItem: (k, v) => { guard(); m.set(k, String(v)); },
-    removeItem: (k) => { guard(); m.delete(k); },
-    clear: () => { guard(); m.clear(); }
+    getItem: (k) => { guard('get'); return m.has(k) ? m.get(k) : null; },
+    setItem: (k, v) => { guard('set'); m.set(k, String(v)); },
+    removeItem: (k) => { guard('remove'); m.delete(k); },
+    clear: () => { guard('clear'); m.clear(); }
   };
   return s;
 }
@@ -244,7 +245,8 @@ async function handle(c) {
   if (c.op === 'open') newPage(c.view, c.ticket, null, c.poison);
   else if (c.op === 'errors') { await idle(); return S.errors.splice(0); }
   else if (c.op === 'winFocus') emit(S.winListeners, 'focus');
-  else if (c.op === 'visible') emit(S.docListeners, 'visibilitychange');
+  else if (c.op === 'visible') { S.ctx.document.visibilityState = 'visible'; emit(S.docListeners, 'visibilitychange'); }
+  else if (c.op === 'hidden') { S.ctx.document.visibilityState = 'hidden'; emit(S.docListeners, 'visibilitychange'); }
   else if (c.op === 'sabotage') {       // 讓畫面用到的日期格式函式遇到這個值就丟例外（模擬驗型別沒擋到的壞資料）
     // only＝呼叫堆疊裡有這個函式名才丟（模擬「只有某個畫面狀態才丟」）
     vm.runInContext('(function () { var f = DZYB.fmtMD; DZYB.fmtMD = function (d) { if (d === ' + JSON.stringify(c.mark) + ' && new Error().stack.indexOf(' + JSON.stringify(c.only || '') + ') >= 0) throw new TypeError("sabotage"); return f(d); }; })()', S.ctx);
@@ -255,7 +257,7 @@ async function handle(c) {
     if (typeof ta.oncopy === 'function') ta.oncopy({ preventDefault() { stopped = true; }, clipboardData: { setData: (t, v) => { data = v; } } });
     if (stopped) { if (data !== null) S.clip = data; } else if (!c.collapsed) S.clip = ta.value;
   }
-  else if (c.op === 'reload') newPage(c.view, c.ticket, { session: S.session, late: S.late, mono: S.mono, skew: S.ctx.__skew, name: c.newFrame ? '' : S.ctx.name, clip: S.clip });
+  else if (c.op === 'reload') { if (!c.kill) emit(S.winListeners, 'pagehide'); newPage(c.view, c.ticket, { session: S.session, late: S.late, mono: S.mono, skew: S.ctx.__skew, name: c.newFrame ? '' : S.ctx.name, clip: S.clip }); }
   else if (c.op === 'clipStore') { await idle(); return Array.from(S.session.m.entries()).filter((e) => e[0].indexOf('dzyb_clip') === 0); }
   else if (c.op === 'clipStoreSet') S.session.m.set(c.key, c.value);
   else if (c.op === 'token') vm.runInContext('UI.store.set("atoken", ' + JSON.stringify(c.value) + ')', S.ctx);

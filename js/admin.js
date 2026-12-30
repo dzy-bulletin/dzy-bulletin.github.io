@@ -719,7 +719,8 @@ var Admin = (function () {
    *     改寫卡超過 10 分鐘後才成功           —         —                 已清掉    —
    *     手動複製畫面到期後按複製（寫提示）   無        已清掉            已清掉    已清掉
    *     補寫被拒                             —         待補寫            —         —
-   *     改寫失敗超過 10 分鐘                 —         過期              —         —
+   *     舊名單寫進去超過 10 分鐘（補寫額度   —         過期              —         —
+   *     用完；時鐘往回調、重載都不會加回來）
    *     有複製正在寫的時候點畫面／回到頁面   無        待補寫（略過）    過期      已清掉
    *     整頁重載（切管理系統分頁、後端搬家） 無        待補寫（逾期→過期） 過期    已清掉
    *     按「知道了」                         —         無                無        無
@@ -787,37 +788,52 @@ var Admin = (function () {
   }
   function cleared(job, code) { job.state = 'cleared'; job.msg = code; showSpoil(); saveSpoil(); }
   function endSpoil() { spoil = null; if (warnBox) { warnBox.remove(); warnBox = null; } saveSpoil(); }
+  /* 補寫的額度 spoil.left（毫秒）只減不增：頁面活著的時間一段一段扣（age() 取大），跨重載再跟牆上期限 until 取小。
+   * 所以時鐘怎麼調、重載幾次，頁面活著累計滿 10 分鐘一定停 */
+  function charge() {
+    if (!spoil || spoil.state !== 'pending') return;
+    spoil.left -= age(spoil.seen); spoil.seen = stamp();
+    if (!(spoil.left > 0)) { spoil.left = 0; spoil.state = 'expired'; }
+  }
   /* (i) 另存分頁儲存區：管理系統切分頁是整頁重載（只換框的網址），警告與待補寫要留著。
-   * 只存狀態、訊息代號、起算與期限（跨重載只能用牆上時間），不存名單或任何姓名。
+   * 只存狀態、訊息代號、起算、牆上期限、剩餘額度，不存名單或任何姓名。
    * 嵌入版的鍵帶框代號（window.name），獨立網址用固定鍵。存不了就只靠記憶體 */
   var CLIP_KEY = 'dzyb_clip';
   function clipKey() {
     try { if (window.parent === window) return CLIP_KEY; var id = frameId(); return id ? CLIP_KEY + '_' + id : ''; } catch (e) { return ''; }
   }
+  // 每次狀態變動、補寫事件、頁面要收掉或藏起來時呼叫：先扣額度再寫回
   function saveSpoil() {
+    charge();
     var key = clipKey();
     if (!key) return;
     try {
-      if (!spoil) return sessionStorage.removeItem(key);
-      var at = Math.round(Date.now() - age(spoil.at));
-      sessionStorage.setItem(key, JSON.stringify({ state: spoil.state, msg: spoil.msg, at: at, until: at + SPOIL_MS }));
-    } catch (e) {}
+      if (!spoil) sessionStorage.removeItem(key);
+      else sessionStorage.setItem(key, JSON.stringify({ state: spoil.state, msg: spoil.msg, at: spoil.at, until: spoil.until, left: Math.floor(spoil.left) }));
+    } catch (e) {
+      // 清不掉就改寫成「已結束」（沒有訊息代號，還原時丟掉）；寫不進去就刪掉舊的（留著會把額度帶回來）。兩個都失敗才放棄
+      try { if (!spoil) sessionStorage.setItem(key, '{"state":"ended"}'); else sessionStorage.removeItem(key); } catch (e2) {}
+    }
   }
   // 頁面載入時還原。讀回來的當不可信輸入：不認得的訊息代號整筆丟掉；欄位型別或組合不對、起算時間在未來（時鐘往回調）
-  // 一律當期限已過＝只留警告、不補寫
+  // 一律當期限已過＝只留警告、不補寫。判完一律寫回，判成過期的不會因為時鐘再調而復活
   function restoreSpoil() {
     var key = clipKey(), r = null;
     if (!key) return;
     try { var raw = sessionStorage.getItem(key); if (raw === null) return; r = JSON.parse(raw); } catch (e) {}
     if (!obj(r) || !str(r.msg) || !SPOIL_TEXT[r.msg]) return saveSpoil();   // spoil 是 null＝清掉這筆
-    var sane = num(r.at) && num(r.until) && r.until - r.at <= SPOIL_MS && (r.msg === 'maybe' ? r.state === 'pending' || r.state === 'expired' : r.state === 'cleared');
-    var state = sane ? r.state : 'expired', elapsed = sane ? Date.now() - r.at : -1;
-    if (state === 'pending' && !(elapsed >= 0 && Date.now() <= r.until)) state = 'expired';
-    elapsed = Math.max(0, elapsed);
-    spoil = { state: state, msg: sane ? r.msg : 'maybe', at: { t: ticks() - elapsed, w: Date.now() - elapsed }, failed: true };
+    var sane = num(r.at) && num(r.until) && num(r.left) && r.left >= 0 && r.left <= SPOIL_MS && r.until - r.at <= SPOIL_MS &&
+      (r.msg === 'maybe' ? r.state === 'pending' || r.state === 'expired' : r.state === 'cleared');
+    var state = sane ? r.state : 'expired', left = 0;
+    if (state === 'pending') {
+      var now = Date.now();
+      left = r.at <= now ? Math.min(r.left, r.until - now) : 0;   // 頁面沒活著的那段以牆上時間為準；往回調也加不回 left
+      if (!(left > 0)) { state = 'expired'; left = 0; }
+    }
+    spoil = { state: state, msg: sane ? r.msg : 'maybe', at: sane ? r.at : 0, until: sane ? r.until : 0, left: left, seen: stamp() };
     showSpoil();
     watchSpoil();
-    if (!sane) saveSpoil();
+    saveSpoil();
   }
   // (ii)
   function hideNote() { if (noteBox) { noteBox.remove(); noteBox = null; } }
@@ -830,9 +846,9 @@ var Admin = (function () {
   }
   // 不能用的名單已經寫進剪貼簿、收不回來：再寫一次蓋掉。改寫沒成就留著「請不要貼上」，
   // 之後使用者點畫面或回到這一頁時再補寫（頁面失焦時瀏覽器會拒絕寫剪貼簿）。
-  // 只在改寫失敗後 10 分鐘內補：更久以後剪貼簿多半是使用者別處複製的東西，不能蓋
+  // 只補 10 分鐘（從發現舊名單寫進去那一刻起）：更久以後剪貼簿多半是使用者別處複製的東西，不能蓋
   function spoilCopy() {
-    var job = spoil = { state: 'pending', msg: 'maybe', at: stamp(), failed: false };
+    var now = Date.now(), job = spoil = { state: 'pending', msg: 'maybe', at: now, until: now + SPOIL_MS, left: SPOIL_MS, seen: stamp() };
     showSpoil();
     saveSpoil();
     watchSpoil();
@@ -842,13 +858,13 @@ var Admin = (function () {
     copyText(EXPIRED_TEXT).then(function (ok) {
       if (spoil !== job || job.state === 'cleared') return;  // 期間有新的成功複製、按了「知道了」、又有新的舊名單，或別次已經補寫成功
       if (ok) return cleared(job, done);
-      if (!job.failed) { job.failed = true; job.at = stamp(); saveSpoil(); }
+      saveSpoil();
     });
   }
   function retrySpoil() {
     if (!spoil || spoil.state !== 'pending') return;
-    if (age(spoil.at) > SPOIL_MS) { spoil.state = 'expired'; saveSpoil(); return; }   // 逾時不補，警告照舊留著
-    if (!copying && document.visibilityState !== 'hidden') writeSpoil(spoil, 'done');
+    saveSpoil();                                             // 扣額度、寫回；用完就變過期，警告照舊留著
+    if (spoil.state === 'pending' && !copying && document.visibilityState !== 'hidden') writeSpoil(spoil, 'done');
   }
   // click 用冒泡階段：複製鈕自己的處理先跑，有新的複製在寫就不補寫
   function watchSpoil() {
@@ -857,6 +873,7 @@ var Admin = (function () {
     document.addEventListener('click', retrySpoil);
     document.addEventListener('visibilitychange', retrySpoil);
     window.addEventListener('focus', retrySpoil);
+    window.addEventListener('pagehide', saveSpoil);        // 整頁重載／換掉之前把活著的時間扣進去
   }
 
   // 啟用碼只顯示這一次（後端只存雜湊）：主管當面告訴同仁、或複製貼到私訊

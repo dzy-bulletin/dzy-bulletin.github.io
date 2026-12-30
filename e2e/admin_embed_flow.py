@@ -1989,7 +1989,7 @@ class Flow(object):
 
         old = make()
         saved = self.d.clip_store()
-        self.eq('儲存的只有一筆、只有四個欄位', [len(saved), sorted(json.loads(saved[0][1])) if saved else None], [1, ['at', 'msg', 'state', 'until']])
+        self.eq('儲存的只有一筆、只有五個欄位', [len(saved), sorted(json.loads(saved[0][1])) if saved else None], [1, ['at', 'left', 'msg', 'state', 'until']])
         text = saved[0][1] if saved else ''
         self.check('儲存的內容沒有姓名、標題、名單', not any(s['name'] in text for s in self.W.staff) and p['title'] not in text and old not in text, text)
         for view in ('board', 'new', 'posts'):                 # 切到任何一頁都看得到
@@ -2063,11 +2063,13 @@ class Flow(object):
                     ('起算時間型別不對', dict(good, at='abc'), True), ('沒有期限', dict((k, v) for k, v in good.items() if k != 'until'), True),
                     ('期限被拉長', dict(good, until=good['at'] + 10 ** 12), True), ('起算在未來', dict(good, at=good['at'] + 10 ** 9, until=good['until'] + 10 ** 9), True),
                     ('狀態不認得', dict(good, state='x'), True), ('狀態型別不對', dict(good, state={'toString': None}), True),
-                    ('訊息與狀態對不上', dict(good, msg='done'), True)]
+                    ('訊息與狀態對不上', dict(good, msg='done'), True),
+                    ('額度超過 10 分', dict(good, left=10 ** 12), True), ('額度是負的', dict(good, left=-1), True),
+                    ('額度型別不對', dict(good, left='600000'), True), ('沒有額度', dict((k, v) for k, v in good.items() if k != 'left'), True)]
         for label, bad, keep in tampered:
             self.d.clip_store_set(key, bad if isinstance(bad, str) else json.dumps(bad))
             self.d.errors()
-            self.d.reload('posts', TICKET)
+            self.d.reload('posts', TICKET, kill=True)   # 舊頁面不寫回，竄改的內容才留得住
             self.eq('竄改｜%s：沒有例外' % label, self.d.errors(), [])
             if keep:
                 check('竄改｜' + label, old, False)
@@ -2075,6 +2077,129 @@ class Flow(object):
                 wake_w = self.warns()
                 self.d.win_focus()
                 self.eq('竄改｜%s：整筆丟掉' % label, [wake_w, self.d.clip_store(), self.d.clip_get()], [[], [], old])
+
+    # ----- 補寫額度只減不增：時鐘怎麼調、重載幾次，頁面活著累計超過 10 分鐘一定停 -----
+    def saved_warn(self):
+        saved = self.d.clip_store()
+        return json.loads(saved[0][1]) if saved else {}
+
+    def pending_page(self, p):
+        """做出待補寫：回傳舊名單；剪貼簿保持寫不進去。"""
+        self.d.storage_break(False)
+        self.d.clip_fail(False)
+        self.open_posts()
+        old = self.stale_write(p)
+        self.d.clip_fail(True)
+        return old
+
+    def reload_blocked(self, view='posts', kill=False):
+        self.d.reload(view, TICKET, kill=kill)
+        self.d.clip_fail(True)
+
+    def no_rewrite(self, label, old):
+        self.d.clip_fail(False)
+        self.d.visible()
+        self.d.win_focus()
+        self.d.click('.copy-warn span')
+        self.eq(label + '：不補寫、警告留著', [self.d.clip_get(), self.warns()], [old, [self.MAYBE_OLD]])
+
+    def probe_budget(self):
+        p = self.listed_post()
+        if not p:
+            return
+        minute = 60000
+        old = self.pending_page(p)
+        self.d.advance(1500 * minute)
+        self.d.wall(-1495 * minute)
+        self.reload_blocked()
+        self.no_rewrite('活著過了 1500 分又回調 1495 分後重載', old)
+
+        old = self.pending_page(p)
+        lefts = []
+        for n in range(10):
+            self.d.advance(8 * minute)
+            self.d.wall(-8 * minute)
+            self.reload_blocked('posts' if n % 2 else 'board')
+            lefts.append(self.saved_warn().get('left'))
+        self.check('每 8 分回調＋重載 ×10：額度只減不增', all(x is not None for x in lefts) and lefts == sorted(lefts, reverse=True), lefts)
+        self.eq('每 8 分回調＋重載 ×10：第二輪起就過期', [self.saved_warn().get('state'), lefts[1] if len(lefts) > 1 else None], ['expired', 0])
+        self.no_rewrite('每 8 分回調＋重載 ×10', old)
+
+        old = self.pending_page(p)                              # 判成過期要寫回：之後再回調時鐘不能復活
+        self.d.wall(11 * minute)
+        self.reload_blocked(kill=True)
+        self.eq('重載時判成過期：寫回儲存', self.saved_warn().get('state'), 'expired')
+        self.d.wall(-11 * minute)
+        self.reload_blocked()
+        self.no_rewrite('判成過期後再回調時鐘', old)
+
+        old = self.pending_page(p)                              # 舊頁面沒收到 pagehide：切到背景時已寫回
+        self.d.advance(11 * minute)
+        self.d.wall(-11 * minute)
+        self.d.hidden()
+        self.reload_blocked(kill=True)
+        self.no_rewrite('藏到背景後頁面直接沒了', old)
+
+        for mode, label in (('remove', '只有刪除丟例外'), ('set', '只有寫入丟例外')):
+            old = self.pending_page(p)
+            self.d.errors()
+            self.d.storage_break(mode)
+            if mode == 'remove':
+                self.d.click('.copy-warn button')
+                self.eq(label + '：按知道了後改寫成已結束', self.saved_warn(), {'state': 'ended'})
+            else:
+                self.d.advance(minute)
+                self.d.hidden()
+                self.eq(label + '：寫不回去就刪掉舊紀錄（不把額度帶回來）', self.d.clip_store(), [])
+            self.d.reload('posts', TICKET)
+            self.d.storage_break(False)
+            self.eq(label + '：重載後沒有警告、沒有例外', [self.warns(), self.d.errors()], [[], []])
+
+        rng = random.Random(self.seed + 23)                     # 隨機序列：重載、時鐘前後調、藏起來、事件交錯
+        ops = ('advance', 'advance', 'back', 'back', 'forward', 'reload', 'reload', 'hidden', 'visible', 'focus', 'click')
+        for round_ in range(4):
+            old = self.pending_page(p)
+            alive, last, trail = 0, 10 * minute, []
+            long_run = round_ % 2                               # 單數回合多走時間，累計多半超過 10 分
+            for _ in range(rng.randint(20, 28) if long_run else rng.randint(6, 14)):
+                op = rng.choice(ops + ('advance',) * 3 * long_run)
+                if op == 'advance':
+                    ms = rng.randint(5000, 4 * minute)
+                    alive += ms
+                    self.d.advance(ms)
+                elif op == 'back':
+                    self.d.wall(-rng.randint(1000, 30 * minute))
+                elif op == 'forward':
+                    self.d.wall(rng.randint(1000, 2 * minute))
+                elif op == 'reload':
+                    self.reload_blocked(rng.choice(('posts', 'board', 'new')))
+                elif op == 'hidden':
+                    self.d.hidden()
+                elif op == 'visible':
+                    self.d.visible()
+                elif op == 'focus':
+                    self.d.win_focus()
+                elif self.warns():
+                    self.d.click('.copy-warn span')
+                left = self.saved_warn().get('left')
+                trail.append((op, left, alive // 1000))
+                if left is None or left > last:
+                    break
+                last = left
+            tag = '隨機序列 %d' % round_
+            self.check(tag + '：剩餘只減不增', trail and trail[-1][1] is not None and trail[-1][1] <= last, trail)
+            self.d.hidden()
+            rec = self.saved_warn()
+            if alive > 10 * minute:
+                self.eq(tag + '：活著超過 10 分＝過期', [rec.get('state'), rec.get('left')], ['expired', 0])
+            else:
+                self.check(tag + '：剩餘不超過 10 分扣掉活著的時間', rec.get('left', 10 ** 12) <= 10 * minute - alive, (rec, alive, trail))
+            self.d.clip_fail(False)
+            self.d.clip_set('（記號）')
+            self.d.visible()
+            self.d.win_focus()
+            self.eq(tag + '：有額度才補寫', self.d.clip_get() == EXPIRED_TEXT, rec.get('state') == 'pending')
+        self.d.clip_fail(False)
 
     def probe_proto_ext(self):
         """副檔名是物件原型鍵：照「只接受 Word／PDF／Excel」擋下，不送上傳。"""
@@ -2862,7 +2987,7 @@ class Flow(object):
             # 這幾項拿測試端的應有狀態比對名單，要排在會改伺服器資料的項目前面
             at = todo.index(self.probe_bad_upload) + 1
             todo[at:at] = [self.probe_copy_clock, self.probe_copy_left, self.probe_copy_slow, self.probe_manual_expire, self.probe_fuzz_rows,
-                           self.probe_slow_receipts, self.probe_spoil_retry, self.probe_spoil_expiry, self.probe_warn_table, self.probe_slow_rewrite, self.probe_warn_reload, self.probe_proto_ext]
+                           self.probe_slow_receipts, self.probe_spoil_retry, self.probe_spoil_expiry, self.probe_warn_table, self.probe_slow_rewrite, self.probe_warn_reload, self.probe_budget, self.probe_proto_ext]
             todo += [self.probe_render_state, self.probe_proto_keys]     # proto_keys 會換掉整組資料，放最後
         for fn in todo:
             try:

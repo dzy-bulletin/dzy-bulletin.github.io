@@ -124,7 +124,8 @@ class DomDriver(object):
         self.cmd(op='hold', action=action, reply=reply, fail=fail, code=code, lost=lost, late=late)
 
     # 整頁重載：新的分頁實例、同一個 sessionStorage；預設同一個框（window.name 留著），new_frame＝框重建
-    def reload(self, view, ticket, new_frame=False): self.cmd(op='reload', view=view, ticket=ticket, newFrame=new_frame)
+    # kill＝舊頁面沒收到 pagehide 就沒了
+    def reload(self, view, ticket, new_frame=False, kill=False): self.cmd(op='reload', view=view, ticket=ticket, newFrame=new_frame, kill=kill)
     def storage_break(self, on): self.cmd(op='storageBreak', on=on)
     def storage_set(self, text): self.cmd(op='storageSet', text=text)
     def stored(self): return self.cmd(op='stored')
@@ -143,6 +144,7 @@ class DomDriver(object):
     def copy_event(self, collapsed=False): self.cmd(op='copyEvent', collapsed=collapsed)
     def win_focus(self): self.cmd(op='winFocus')
     def visible(self): self.cmd(op='visible')
+    def hidden(self): self.cmd(op='hidden')
     def clip_hang(self, on, legacy_ok=False): self.cmd(op='clipHang', on=on, legacy=legacy_ok)
     def clip_reject(self): self.cmd(op='clipReject')
     def advance(self, ms): self.cmd(op='advance', ms=ms)
