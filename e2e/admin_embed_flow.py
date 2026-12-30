@@ -1,0 +1,609 @@
+# -*- coding: utf-8 -*-
+"""公告管理新版的操作流程與比對。非瀏覽器（假 DOM）與瀏覽器兩種驅動跑同一份。
+
+驅動介面：open(view, ticket) click(sel, nth) press(sel, key) fill(sel, value) upload(paths, via_label) observe()
+events() set_confirm(bool) clip_set(text) clip_get() clip_fail(bool) fail(action) hold(action) release() requests(action)
+scan(screen)
+"""
+import json, os, random, tempfile
+from datetime import timedelta
+
+import dataset as D
+import admin_embed_data as X
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SAMPLE = os.path.join(ROOT, 'spike', 'sample')
+TICKET = 'e2ea' + '0' * 57 + '005'      # E2E 伺服器認的公告管理入場券（server/index.js）
+NO_PERM = '你沒有公告管理權限，或管理系統暫時連不上。沒有權限請洽人資在「同仁名單」幫你勾選「可管理公告」。'
+
+# 兩種驅動共用的取值程式（只用 querySelector／textContent／getAttribute／classList／value／checked）
+OBSERVE_JS = r"""(root) => {
+  const txt = (e) => (e ? e.textContent : null);
+  const all = (s, r) => Array.from((r || root).querySelectorAll(s));
+  const one = (s, r) => (r || root).querySelector(s);
+  const o = { title: txt(one('.bar b')), errbox: txt(one('.errbox')), kind: null };
+  const bm = one('[data-role="bm"]');
+  if (bm) {
+    o.kind = 'posts';
+    o.panelFlag = bm.getAttribute('data-panel');
+    o.tabs = all('.bm-seg button').map((b) => [b.getAttribute('data-af'), b.textContent, b.classList.contains('on')]);
+    o.empty = txt(one('.bm-empty'));
+    o.rows = all('[data-role="bm-row"]').map((r) => {
+      const pr = one('.bm-prog', r), bar = pr && one('i', pr);
+      return { id: r.getAttribute('data-sel'), sel: r.classList.contains('is-sel'), title: txt(one('.bm-t b', r)), sub: txt(one('.bm-t small', r)),
+        unit: txt(one('.bm-u', r)), date: txt(one('.bm-d', r)), n: txt(one('.bm-n', r)),
+        pct: bar ? bar.getAttribute('style') : null, full: pr ? pr.classList.contains('full') : null };
+    });
+    const p = one('[data-role="bm-panel"]');
+    o.panel = p ? {
+      title: txt(one('.bm-pn', p)), meta: txt(one('.bm-pm', p)),
+      secs: all('.bm-sec', p).map((s) => ({
+        head: txt(one('.bm-st span', s)), sum: txt(one('.bm-sum', s)), hints: all('.bm-hint', s).map(txt), loading: !!one('.loading', s),
+        btns: all('button', s).map(txt),
+        groups: all('details.bm-g', s).map((d) => ({ unit: txt(one('summary span', d)), count: txt(one('summary b', d)), open: d.hasAttribute('open'),
+          names: all('.names span', d).map((x) => [x.textContent.replace(/\s+/g, ' '), x.classList.contains('no'), !!one('img', x)]) }))   // 日期與時間中間 ICU 會放細空格
+      })),
+      acts: all('.bm-acts button', p).map(txt)
+    } : null;
+  }
+  const bf = one('[data-role="bf"]');
+  if (bf) {
+    o.kind = 'form';
+    const v = (s) => { const e = one(s); return e ? e.value : null; };
+    o.form = { title: v('#fTitle'), body: v('#fBody'), units: all('input.uOne').filter((c) => c.checked).map((c) => c.getAttribute('value')),
+      all: !!(one('#uAll') && one('#uAll').checked), pinned: !!(one('#fPin') && one('#fPin').checked), pub: v('#fPub'), exp: v('#fExp'),
+      files: all('.file .fn').map(txt), save: txt(one('#fSave')), cancel: !!one('#fCancel') };
+    o.sum = txt(one('#fSum')); o.err = txt(one('#fErr')); o.fileInput = !!one('#fFile'); o.add = txt(one('.bf-add'));
+    o.limit = all('.bf-main .hint').map(txt); o.uploading = !!one('#upMsg');
+  }
+  const ta = one('textarea[readonly]');
+  o.manual = ta ? ta.value : null;
+  return o;
+}"""
+
+
+class Flow(object):
+    def __init__(self, drv, api, check, known, seed, today, mobile=False):
+        self.d, self.api, self.check, self.known = drv, api, check, known
+        self.seed, self.today, self.mobile = seed, today, mobile
+        self.rng = random.Random(seed * 31 + 7)
+        self.ran = set()
+        self.tmp = None
+
+    # ---------- 共用 ----------
+    def load(self, data):
+        """把資料灌進 E2E 伺服器：重設、刪掉要刪的同仁、補帶簽名圖的回條。"""
+        self.api('/__seed', data)
+        self.data = data
+        self.W = X.World(data, self.today)
+        if data['deleted']:
+            tok = self.api('/', {'action': 'adminLogin', 'pass': data['adminPass']})['data']['atoken']
+            for sid in data['deleted']:
+                r = self.api('/', {'action': 'staffDelete', 'atoken': tok, 'staffId': sid})
+                if not r['ok']:
+                    raise RuntimeError('刪除同仁失敗 %r' % r)
+        for r in data['sigReads']:
+            self.api('/__addRead', {'postId': r['postId'], 'staffId': r['staffId']})
+
+    def eq(self, name, got, exp):
+        ok = got == exp
+        detail = ''
+        if not ok:
+            detail = first_diff(got, exp)
+        self.check(name, ok, detail)
+        return ok
+
+    def obs(self):
+        return self.d.observe()
+
+    def toasts(self):
+        return self.d.events()['toasts']
+
+    def to_filter(self, k):
+        self.d.click('[data-af="%s"]' % k)
+        self.cur = k
+        self.d.scan('公告管理-' + k)
+
+    def verify_list(self, label, sel=None):
+        o, W, k = self.obs(), self.W, self.cur
+        lst = W.listing(k)
+        self.eq(label + ' 三個分類的數字與目前分類', o.get('tabs'), W.tabs(k))
+        self.eq(label + ' 清單逐筆', o.get('rows'), [W.row(p, sel) for p in lst])
+        self.eq(label + ' 空清單文字', o.get('empty'), None if lst else W.empty_text(k))
+        shown = sel if any(p['id'] == sel for p in lst) else None
+        self.eq(label + ' 面板開關狀態', [o.get('panelFlag'), bool(o.get('panel'))], ['1' if shown else '0', bool(shown)])
+        if shown:
+            self.eq(label + ' 面板內容', o.get('panel'), W.panel(W.posts[shown]))
+
+    def open_row(self, pid):
+        self.d.click('[data-sel="%s"]' % pid)
+        self.d.scan('面板')
+
+    def close_panel(self):
+        self.d.click('.bm-back' if self.mobile else '.bm-x')
+
+    def state_of(self, pid):
+        return self.W.state(self.W.posts[pid])
+
+    def goto(self, pid):
+        """切到這則公告所在分類、打開它的面板。"""
+        self.to_filter(self.state_of(pid))
+        self.open_row(pid)
+
+    def copy_check(self, label, p):
+        self.d.clip_set('（剪貼簿原本的東西）')
+        self.d.click('[data-cp="%s"]' % p['id'])
+        self.eq(label + ' 複製的未簽名名單逐字', self.d.clip_get(), self.W.copy_text(p))
+        self.eq(label + ' 複製後提示', self.toasts()[-1:], ['已複製，可以貼到 LINE 群組'])
+        self.ran.add('copy')
+
+    # ---------- 1. 篩選、列面板、複製 ----------
+    def browse(self):
+        W = self.W
+        self.d.open('posts', TICKET)
+        self.cur = 'on'
+        self.d.scan('公告管理-on')
+        self.eq('開啟公告管理的標題列', self.obs().get('title'), '公告管理')
+        self.verify_list('剛進來')
+        order = ['on', 'plan', 'off']
+        self.rng.shuffle(order)
+        closes = 0
+        for k in order:
+            self.to_filter(k)
+            self.verify_list('篩選 ' + k)
+            self.ran.add('filter-' + k)
+            lst = W.listing(k)
+            for i, p in enumerate(lst):
+                self.open_row(p['id'])
+                self.eq('面板 %s %s' % (k, p['id']), self.obs().get('panel'), W.panel(p))
+                self.eq('面板 %s 選到的列有標示' % p['id'], [r['id'] for r in self.obs()['rows'] if r['sel']], [p['id']])
+                self.ran.add('panel')
+                if k != 'plan':
+                    self.copy_check('面板 %s' % p['id'], p)
+                if self.mobile or i % 2 == 0 or i == len(lst) - 1:
+                    self.close_panel()
+                    closes += 1
+                    self.eq('關掉面板 %s' % p['id'], [self.obs().get('panel'), self.obs().get('panelFlag')], [None, '0'])
+                    self.ran.add('close')
+            if lst and not self.mobile:          # 手機面板是全螢幕，蓋住篩選鈕
+                self.open_row(lst[0]['id'])
+                other = self.rng.choice([x for x in order if x != k])
+                self.to_filter(other)
+                self.check('切換篩選 %s→%s 面板收起來' % (k, other), self.obs().get('panel') is None, self.obs().get('panel'))
+
+    def keyboard_and_groups(self):
+        W = self.W
+        lst = W.listing('on')
+        self.to_filter('on')
+        for key, p in zip(['Enter', 'Space'], lst[:2]):
+            self.d.press('[data-sel="%s"]' % p['id'], key)
+            self.eq('鍵盤 %s 打開面板' % key, self.obs().get('panel'), W.panel(p))
+            self.close_panel()
+            self.ran.add('key-' + key)
+        for p in lst:
+            r, t = W.counts(p)
+            if not t:
+                continue
+            self.open_row(p['id'])
+            before = [g['open'] for s in self.obs()['panel']['secs'] for g in s['groups']]
+            if before:
+                self.d.click('[data-role="bm-panel"] summary')
+                after = [g['open'] for s in self.obs()['panel']['secs'] for g in s['groups']]
+                self.eq('點單位那一行：收合／展開切換', after, [not before[0]] + before[1:])
+                self.ran.add('group')
+            self.close_panel()
+            break
+
+    def manual_copy(self):
+        """剪貼簿兩條路都失敗 → 請手動複製畫面，內容一字不差；返回回到原面板。"""
+        W = self.W
+        lst = W.listing('on')
+        if not lst:
+            return
+        self.to_filter('on')
+        p = lst[0]
+        self.open_row(p['id'])
+        self.d.clip_fail(True)
+        self.d.click('[data-cp="%s"]' % p['id'])
+        o = self.obs()
+        self.d.scan('手動複製')
+        self.eq('不能自動複製時顯示的文字', o.get('manual'), W.copy_text(p))
+        self.eq('手動複製畫面標題', o.get('title'), '請手動複製')
+        self.d.click('#stBack')
+        self.d.clip_fail(False)
+        self.verify_list('手動複製返回', sel=p['id'])
+        self.close_panel()
+        self.ran.add('manual-copy')
+
+    # ---------- 2. 置頂 ----------
+    def pin(self):
+        W = self.W
+        for k in ('on', 'plan'):
+            lst = W.listing(k)
+            if not lst:
+                continue
+            p = self.rng.choice(lst)
+            self.goto(p['id'])
+            for _ in range(2):                     # 切過去再切回來
+                was = p['pinned']
+                self.d.click('[data-pin="%s"]' % p['id'])
+                self.eq('%s %s 提示' % ('取消置頂' if was else '置頂', p['id']), self.toasts()[-1:], ['已取消置頂' if was else '已置頂'])
+                p['pinned'] = not was
+                self.verify_list('%s後（%s）' % ('取消置頂' if was else '置頂', k), sel=p['id'])
+                self.ran.add('unpin' if was else 'pin')
+            self.close_panel()
+
+    # ---------- 3. 下架 ----------
+    def take_down(self):
+        W = self.W
+        ym = D.fmt_ym(W.today[:7])
+        for k in ('on', 'plan'):
+            lst = W.listing(k)
+            if not lst:
+                continue
+            p = self.rng.choice(lst)
+            self.goto(p['id'])
+            msg = '確定下架「%s」？\n下架後會封存到 %s 的歷史區。' % (p['title'], ym)
+            n0 = self.d.requests('setPublished')
+            self.d.set_confirm(False)
+            self.d.click('[data-off="%s"]' % p['id'])
+            self.eq('下架確認視窗文字（按取消）', self.d.events()['confirms'], [msg])
+            self.eq('按取消不送出', self.d.requests('setPublished'), n0)
+            self.verify_list('按取消後', sel=p['id'])
+            self.d.set_confirm(True)
+            self.d.click('[data-off="%s"]' % p['id'])
+            ev = self.d.events()
+            self.eq('下架確認視窗文字（按確定）', ev['confirms'], [msg])
+            self.eq('下架提示', ev['toasts'][-1:], ['已下架並封存'])
+            p['published'] = False
+            p['offOn'] = W.today
+            self.verify_list('下架後原分類（%s）' % k)
+            self.check('下架後不在%s區' % ('上架' if k == 'on' else '排定'), p['id'] not in [r['id'] for r in self.obs()['rows']], p['id'])
+            self.to_filter('off')
+            self.verify_list('下架後已下架區')
+            self.ran.add('off-' + k)
+            if k == 'plan':
+                self.note_history(p)
+
+    def note_history(self, p):
+        """排定中（從沒上架）的公告按下架 → 同仁歷史區看不看得到（既有行為，只記錄不判失敗）。"""
+        for s in self.W.staff:
+            if s['active'] and D.can_see(s['unit'], p):
+                r = self.api('/', {'action': 'login', 'staffId': s['id'], 'pin': s['pin']})
+                h = self.api('/', {'action': 'history', 'token': r['data']['token']})
+                seen = [x for x in h['data']['posts'] if x['id'] == p['id']]
+                if seen:
+                    self.known('排定未上架的公告按「下架」後，同仁歷史區立刻看得到（含內文與附件；上架日仍是未來）',
+                               '公告 %s 上架日 %s、今天 %s，%s 同仁的歷史區回傳含這則' % (p['id'], p['publishOn'], self.W.today, D.STAFF_UNIT_NAME[s['unit']]))
+                return
+
+    # ---------- 4. 重新上架 ----------
+    def republish(self):
+        W = self.W
+
+        def expired(p):
+            return bool(p['expiresOn'] and p['expiresOn'] < W.today)
+
+        ok_list = [p for p in W.listing('off') if not p['published'] and not expired(p) and p['publishOn'] <= W.today]
+        if ok_list:
+            p = self.rng.choice(ok_list)
+            self.goto(p['id'])
+            self.d.click('[data-re="%s"]' % p['id'])
+            self.eq('重新上架提示', self.toasts()[-1:], ['已重新上架'])
+            p['published'] = True
+            p['offOn'] = ''
+            self.verify_list('重新上架後的已下架區')
+            self.to_filter(W.state(p))
+            self.verify_list('重新上架後回到 ' + W.state(p))
+            self.ran.add('republish')
+        for published, tag in ((True, '到期自動下架的'), (False, '手動下架且已過期的')):
+            lst = [p for p in W.listing('off') if p['published'] == published and expired(p)]
+            if not lst:
+                continue
+            p = self.rng.choice(lst)
+            self.goto(p['id'])
+            n0 = self.d.requests('setPublished')
+            self.d.click('[data-re="%s"]' % p['id'])
+            self.eq(tag + '按重新上架：提示要先延期', self.toasts()[-1:], ['已過到期日，請先延後到期日'])
+            self.eq(tag + '不送出重新上架', self.d.requests('setPublished'), n0)
+            self.check_edit_form(tag + '直接進編輯', p)
+            self.d.click('#fCancel')
+            self.verify_list(tag + '取消編輯回原處', sel=p['id'])
+            self.d.click('[data-re="%s"]' % p['id'])
+            self.toasts()
+            p_exp = D.iso(self.today + timedelta(days=self.rng.randint(1, 30)))
+            self.d.fill('#fExp', p_exp)
+            self.d.click('#fSave')
+            p['expiresOn'] = p_exp
+            st = W.state(p)
+            self.eq(tag + '延期存檔提示', self.toasts()[-1:], ['已儲存（這則目前是下架狀態）' if st == 'off' else '已儲存'])
+            self.cur = st
+            self.verify_list(tag + '延期存檔後')
+            self.ran.add('republish-expired')
+
+    def check_edit_form(self, label, p):
+        o = self.obs()
+        self.d.scan('編輯公告')
+        self.eq(label + '：標題列', o.get('title'), '編輯公告')
+        self.eq(label + '：表單帶入原值', o.get('form'), self.W.form(p, True))
+        self.eq(label + '：摘要', o.get('sum'), self.W.summary(p['publishOn'], p['units']))
+
+    # ---------- 5. 編輯 ----------
+    def edit(self):
+        W = self.W
+        with_files = [p for p in W.listing('on') if len(p['files']) >= 2]
+        lst = with_files or W.listing('on')
+        if not lst:
+            return
+        p = self.rng.choice(lst)
+        self.goto(p['id'])
+        self.d.click('[data-ed="%s"]' % p['id'])
+        self.check_edit_form('編輯', p)
+        self.d.fill('#fTitle', '不會存的標題')
+        self.d.click('#fCancel')
+        self.verify_list('改了又取消編輯', sel=p['id'])
+        self.ran.add('cancel-edit')
+        self.d.click('[data-ed="%s"]' % p['id'])
+        self.d.fill('#fTitle', '   ')
+        self.d.click('#fSave')
+        self.eq('編輯清空標題被擋', self.obs().get('err'), '請填標題')
+        others = [x['title'] for x in W.posts.values() if x['id'] != p['id']]
+        title = self.rng.choice(others) if others else '改過的標題 %d' % self.seed      # 改成跟別則同名
+        body = '改過的內容 %d\n<script>不是程式</script>' % self.seed
+        units = sorted(self.rng.sample(D.UNITS, self.rng.randint(1, 3)), key=D.UNITS.index)
+        self.d.fill('#fTitle', title)
+        self.d.fill('#fBody', body)
+        self.set_units(p['units'], units)
+        self.d.click('#fPin')
+        files = list(p['files'])
+        if files:
+            i = self.rng.randrange(len(files))
+            self.d.click('[data-rmf="%d"]' % i)
+            files.pop(i)
+            self.ran.add('remove-file')
+        o = self.obs()
+        self.eq('移除附件後表單', o['form']['files'], [f['name'] for f in files])
+        self.eq('移除附件後其他欄位不掉', [o['form']['title'], o['form']['body'], o['form']['units'], o['form']['pinned']], [title, body, units, not p['pinned']])
+        self.d.click('#fSave')
+        self.eq('編輯存檔提示', self.toasts()[-1:], ['已儲存'])
+        p.update(title=title, body=body, units=units, pinned=not p['pinned'], files=files)
+        self.cur = 'on'
+        self.verify_list('編輯存檔後（面板收起）')
+        self.open_row(p['id'])
+        self.eq('改過對象後重開面板（名單重抓）', self.obs().get('panel'), W.panel(p))
+        self.copy_check('改過對象後', p)
+        self.close_panel()
+        self.ran.add('edit')
+
+    def set_units(self, have, want):
+        for u in D.UNITS:
+            if (u in have) != (u in want):
+                self.d.click('input.uOne[value="%s"]' % u)
+
+    # ---------- 6. 新增 ----------
+    def files_tmp(self):
+        if not self.tmp:
+            self.tmp = tempfile.mkdtemp(prefix='bm-files-')
+
+            def mk(name, size):
+                path = os.path.join(self.tmp, name)
+                with open(path, 'wb') as f:
+                    f.write(b'%PDF-1.4\n')
+                    f.truncate(size)
+                return path
+            self.pdfs = [mk('附件%d_%d.pdf' % (i, self.seed % 1000), 2048 + i * 1024) for i in range(1, 7)]
+            self.bad_type = mk('不是文件.txt', 100)
+            self.too_big = mk('太大.pdf', 21 * 1024 * 1024)
+        return self.tmp
+
+    def create(self, big=True):
+        W, rng = self.W, self.rng
+        self.files_tmp()
+        self.d.open('new', TICKET)
+        o = self.obs()
+        self.d.scan('新增公告')
+        self.eq('新增公告標題列', o.get('title'), '新增公告')
+        blank = {'title': '', 'body': '', 'units': [], 'all': False, 'pinned': False, 'pub': W.today, 'exp': '', 'files': [], 'save': '上架公告', 'cancel': False}
+        self.eq('空白表單', o.get('form'), blank)
+        self.eq('空白摘要', o.get('sum'), W.summary(W.today, []))
+        self.d.click('#fSave')
+        self.eq('沒標題被擋', self.obs().get('err'), '請填標題')
+        self.d.fill('#fTitle', '新公告甲 %d' % self.seed)
+        self.d.click('#fSave')
+        self.eq('沒選對象被擋', self.obs().get('err'), '請選擇顯示單位')
+        self.d.click('#uAll')
+        o = self.obs()
+        self.eq('勾全部', [o['form']['units'], o['form']['all'], o['sum']], [D.UNITS, True, W.summary(W.today, D.UNITS)])
+        self.d.click('#uAll')
+        o = self.obs()
+        self.eq('取消全部', [o['form']['units'], o['form']['all'], o['sum']], [[], False, W.summary(W.today, [])])
+        units = sorted(rng.sample(D.UNITS, rng.randint(1, 3)), key=D.UNITS.index)
+        self.set_units([], units)
+        o = self.obs()
+        self.eq('逐一勾單位', [o['form']['units'], o['form']['all'], o['sum']], [units, len(units) == 3, W.summary(W.today, units)])
+        self.d.fill('#fPub', '')
+        self.d.click('#fSave')
+        self.eq('沒上架日被擋', self.obs().get('err'), '請填上架日')
+        self.d.fill('#fPub', W.today)
+        self.d.fill('#fExp', D.iso(self.today - timedelta(days=1)))
+        self.d.click('#fSave')
+        self.eq('到期早於上架被擋', self.obs().get('err'), '到期日不能早於上架日')
+        self.d.fill('#fExp', '')
+        body = '新公告內容 %d\n第二行' % self.seed
+        self.d.fill('#fBody', body)
+
+        # 附件
+        self.d.upload([self.bad_type])
+        o = self.obs()
+        self.eq('不收的檔案類型', [o['err'], o['form']['files']], ['不是文件.txt：只接受 Word／PDF／Excel', []])
+        if big:
+            self.d.upload([self.too_big])
+            o = self.obs()
+            self.eq('超過 20MB', [o['err'], o['form']['files']], ['太大.pdf：超過 20MB（21.0 MB）', []])
+        names = [os.path.basename(x) for x in self.pdfs]
+        self.d.upload(self.pdfs[:1], via_label=True)
+        o = self.obs()
+        self.eq('用「＋ 加檔案」上傳一個', [o['form']['files'], o['add'], o['fileInput']], [names[:1], '＋ 加檔案', True])
+        self.d.upload(self.pdfs[1:6])
+        o = self.obs()
+        self.eq('超過 5 個：第 6 個不收', [o['form']['files'], o['err']], [names[:5], names[5] + '：最多 5 個附件，未加入'])
+        self.eq('滿 5 個：選檔鈕收起來並說明', [o['fileInput'], o['add'], o['limit']], [False, None, ['已達 5 個附件上限']])
+        self.d.click('[data-rmf="0"]')
+        o = self.obs()
+        self.eq('移除一個後又能加', [o['form']['files'], o['fileInput']], [names[1:5], True])
+        self.eq('上傳過程不掉欄位', [o['form']['title'], o['form']['body'], o['form']['units']], ['新公告甲 %d' % self.seed, body, units])
+        self.ran.add('upload')
+
+        day = self.today.strftime('%Y%m%d')
+        self.d.click('#fSave')
+        self.eq('上架提示', self.toasts()[-1:], ['已上架'])
+        o = self.obs()
+        self.eq('新增分頁存完留在空白表單', [o.get('form'), o.get('title')], [blank, '新增公告'])
+        a = {'id': 'P-%s-001' % day, 'title': '新公告甲 %d' % self.seed, 'body': body, 'units': units, 'publishOn': W.today, 'expiresOn': '',
+             'pinned': False, 'published': True, 'offOn': '', 'files': [{'name': n} for n in names[1:5]]}
+        W.posts[a['id']] = a
+
+        # 第二則：排定＋置頂＋到期日，標題跟甲相同
+        pub = D.iso(self.today + timedelta(days=rng.randint(1, 9)))
+        exp = D.iso(self.today + timedelta(days=rng.randint(10, 30)))
+        self.d.fill('#fTitle', '  ' + a['title'] + '  ')
+        self.d.click('#uAll')
+        self.d.click('#fPin')
+        self.d.fill('#fPub', pub)
+        self.d.fill('#fExp', exp)
+        self.d.click('#fSave')
+        self.eq('排定提示', self.toasts()[-1:], ['已排定，%s 上架' % X.fmt_md(pub)])
+        b = {'id': 'P-%s-002' % day, 'title': a['title'], 'body': '', 'units': D.UNITS[:], 'publishOn': pub, 'expiresOn': exp,
+             'pinned': True, 'published': True, 'offOn': '', 'files': []}
+        W.posts[b['id']] = b
+        self.ran.add('create')
+
+        self.d.open('posts', TICKET)
+        self.cur = 'on'
+        self.verify_list('新增後的上架中')
+        self.to_filter('plan')
+        self.verify_list('新增後的排定')
+
+    # ---------- 7. 沒權限 ----------
+    def denied(self):
+        for ticket, msg, label in ((None, NO_PERM, '拿不到入場券'), ('f' * 64, '管理系統登入驗證失敗，請重新整理再試', '券無效')):
+            for view in ('posts', 'new'):
+                self.d.open(view, ticket)
+                o = self.obs()
+                self.eq('%s（%s）：只顯示原因、沒有任何公告或表單' % (label, view), [o['errbox'], o['kind']], [msg, None])
+        self.ran.add('denied')
+
+    # ---------- 8. 已知問題的重現（只記錄，不算失敗） ----------
+    def probe_stale_receipts(self):
+        W = self.W
+        cand = []
+        for p in W.listing('on'):
+            r, t = W.counts(p)
+            if t - r >= 1:
+                cand.append(p)
+        if not cand:
+            return
+        p = cand[0]
+        self.d.open('posts', TICKET)
+        self.cur = 'on'
+        self.open_row(p['id'])
+        before = self.obs()['panel']['secs'][1]['head']
+        ids = set(r['staffId'] for r in W.reads if r['postId'] == p['id'])
+        who = next(s for s in W.targets(p) if s['id'] not in ids)
+        self.api('/__addRead', {'postId': p['id'], 'staffId': who['id']})
+        W.reads.append({'postId': p['id'], 'staffId': who['id'], 'at': X.SIG_AT, 'sig': True})
+        self.d.click('[data-pin="%s"]' % p['id'])
+        self.toasts()
+        p['pinned'] = not p['pinned']
+        o = self.obs()
+        total, head = o['panel']['secs'][0]['sum'], o['panel']['secs'][1]['head']
+        self.d.clip_set('')
+        self.d.click('[data-cp="%s"]' % p['id'])
+        copied = self.d.clip_get()
+        self.toasts()
+        if total == W.panel(p)['secs'][0]['sum'] and (head == before or who['name'] in copied.split('\n', 1)[-1]):
+            self.known('面板名單用第一次打開時的快取：上方已讀人數更新了，「還沒讀」與複製名單仍含剛簽過的人',
+                       '公告 %s：有人簽名後按置頂 → 上方「%s」、下方仍是「%s」，複製內容仍列出他' % (p['id'], total, head))
+
+    def probe_receipts_fail(self):
+        lst = self.W.listing('on')
+        if not lst:
+            return
+        self.d.open('posts', TICKET)
+        self.cur = 'on'
+        self.d.fail('receipts')
+        self.open_row(lst[0]['id'])
+        o = self.obs()
+        t = self.toasts()
+        if o['panel'] and any(s['loading'] for s in o['panel']['secs']) and not t:
+            self.known('回條讀取失敗時沒有任何訊息，面板一直停在「載入回條中」',
+                       'receipts 回 ok:false → 面板仍是載入中、沒有提示也沒有重試鈕（關掉再開才會重抓）')
+        self.d.fail(None)
+
+    def probe_double_save(self):
+        """存檔成功到清單重抓回來之前，舊表單的「上架公告」仍可按：第二次送出時附件清單是空的。"""
+        W = self.W
+        self.files_tmp()
+        self.d.open('new', TICKET)
+        self.d.fill('#fTitle', '連按兩次 %d' % self.seed)
+        self.d.click('#uAll')
+        self.d.upload(self.pdfs[:2])
+        n0 = self.d.requests('savePost')
+        self.d.hold('adminData')
+        self.d.click('#fSave')
+        self.d.wait_toast()
+        self.d.click('#fSave')
+        sent = self.d.requests('savePost') - n0
+        self.d.release()
+        self.toasts()
+        tok = self.api('/', {'action': 'adminLogin', 'pass': self.data['adminPass']})['data']['atoken']
+        posts = self.api('/', {'action': 'adminData', 'atoken': tok})['data']['posts']
+        mine = [p for p in posts if p['title'] == '連按兩次 %d' % self.seed]
+        if sent == 2 and len(mine) == 1 and not mine[0]['files']:
+            self.known('按「上架公告」後清單還沒重抓回來前再按一次：同一則公告被改成「沒有附件」',
+                       '送出兩次 savePost（同一個 reqId，第二次 files=[]）→ 公告只剩 1 則、附件 2→0')
+
+    # ---------- 全部 ----------
+    def run(self, big=True):
+        self.browse()
+        self.keyboard_and_groups()
+        self.manual_copy()
+        self.pin()
+        self.take_down()
+        self.republish()
+        self.edit()
+        self.create(big=big)
+        self.denied()
+        if self.data['shape'] == 'full':
+            need = ['filter-on', 'filter-plan', 'filter-off', 'panel', 'close', 'copy', 'manual-copy', 'key-Enter', 'key-Space', 'group',
+                    'pin', 'unpin', 'off-on', 'off-plan', 'republish', 'republish-expired', 'edit', 'cancel-edit', 'remove-file', 'upload', 'create', 'denied']
+            miss = [x for x in need if x not in self.ran]
+            self.check('完整型資料：每一種操作都實際做到', not miss, '沒做到：%s' % miss)
+
+    def probes(self):
+        self.probe_stale_receipts()
+        self.probe_receipts_fail()
+        self.probe_double_save()
+
+    def empty_states(self, data):
+        self.load(data)
+        self.d.open('posts', TICKET)
+        self.cur = 'on'
+        for k in ('on', 'plan', 'off'):
+            self.to_filter(k)
+            self.verify_list('沒有任何公告-' + k)
+
+
+def first_diff(got, exp, path=''):
+    """只印第一個不同的地方。"""
+    if isinstance(got, dict) and isinstance(exp, dict):
+        for k in sorted(set(got) | set(exp)):
+            if got.get(k) != exp.get(k):
+                return first_diff(got.get(k), exp.get(k), path + '.' + k)
+    if isinstance(got, list) and isinstance(exp, list):
+        if len(got) != len(exp):
+            return '%s 筆數 %d，應為 %d｜實際 %s｜應為 %s' % (path, len(got), len(exp), json.dumps(got, ensure_ascii=False)[:160], json.dumps(exp, ensure_ascii=False)[:160])
+        for i, (a, b) in enumerate(zip(got, exp)):
+            if a != b:
+                return first_diff(a, b, '%s[%d]' % (path, i))
+    return '%s 實際 %r｜應為 %r' % (path, got, exp)

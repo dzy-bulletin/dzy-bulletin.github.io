@@ -1,0 +1,232 @@
+/* 公告管理新版的「非瀏覽器」驅動：用最小的假 DOM 在 Node 裡跑真的前端（js/config、logic、ui、api、admin），
+ * 打本機 E2E 伺服器（server/index.js E2E=1）。由 e2e/admin_embed.py 以一行一個 JSON 指令操作。
+ * 只驗內容與行為，不管 CSS／版面（版面要瀏覽器那一支）。用法：node e2e/admin_embed_dom.js <API 網址> */
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const readline = require('readline');
+
+const ROOT = path.join(__dirname, '..');
+const API = process.argv[2];
+if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(API || '')) { console.error('要給本機 E2E 伺服器網址 http://127.0.0.1:埠'); process.exit(2); }
+
+const VOID = new Set(['input', 'br', 'img', 'hr', 'meta', 'link']);
+const unesc = (s) => String(s).replace(/&(amp|lt|gt|quot|#39);/g, (m, k) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" }[k]));
+
+class El {
+  constructor(tag, attrs) {
+    this.tagName = tag.toUpperCase(); this.attrs = attrs || {}; this.childNodes = []; this.parentNode = null; this.listeners = {};
+    this.value = this.attrs.value !== undefined ? this.attrs.value : '';
+    this.checked = this.attrs.checked !== undefined; this.disabled = this.attrs.disabled !== undefined; this.hidden = this.attrs.hidden !== undefined;
+    this.scrollTop = 0; this.style = {}; this.files = [];
+  }
+  get id() { return this.attrs.id || ''; }
+  get className() { return this.attrs.class || ''; }
+  get classList() {
+    const list = () => this.className.split(/\s+/).filter(Boolean);
+    return {
+      contains: (c) => list().includes(c),
+      add: (c) => { if (!list().includes(c)) this.attrs.class = list().concat(c).join(' '); },
+      remove: (c) => { this.attrs.class = list().filter((x) => x !== c).join(' '); }
+    };
+  }
+  get dataset() { const o = {}; Object.keys(this.attrs).forEach((k) => { if (k.startsWith('data-')) o[k.slice(5)] = this.attrs[k]; }); return o; }
+  getAttribute(n) { return this.attrs[n] === undefined ? null : this.attrs[n]; }
+  hasAttribute(n) { return this.attrs[n] !== undefined; }
+  setAttribute(n, v) { this.attrs[n] = String(v); }
+  get textContent() { return this.childNodes.map((c) => (typeof c === 'string' ? c : c.textContent)).join(''); }
+  set textContent(v) { this.childNodes = [String(v)]; if (this.onText) this.onText(String(v)); }
+  get firstChild() { return this.childNodes[0] || null; }
+  set innerHTML(h) { this.childNodes = parse(String(h), this); }
+  get innerHTML() { return ''; }
+  addEventListener(t, f) { (this.listeners[t] = this.listeners[t] || []).push(f); }
+  removeEventListener(t, f) { this.listeners[t] = (this.listeners[t] || []).filter((x) => x !== f); }
+  appendChild(c) { c.parentNode = this; this.childNodes.push(c); return c; }
+  remove() { if (this.parentNode) this.parentNode.childNodes = this.parentNode.childNodes.filter((x) => x !== this); }
+  focus() {}
+  select() {}
+  elements() { const out = []; const walk = (e) => e.childNodes.forEach((c) => { if (typeof c !== 'string') { out.push(c); walk(c); } }); walk(this); return out; }
+  querySelectorAll(sel) {
+    const parts = sel.trim().split(/\s+/).map(compile);
+    return this.elements().filter((e) => {
+      if (!parts[parts.length - 1](e)) return false;
+      let i = parts.length - 2;
+      for (let p = e.parentNode; p && p !== this && i >= 0; p = p.parentNode) if (parts[i](p)) i--;
+      return i < 0;
+    });
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+}
+
+function compile(part) {
+  const tag = /^[a-zA-Z0-9]+/.exec(part);
+  const rest = part.slice(tag ? tag[0].length : 0);
+  const bits = rest.match(/#[\w-]+|\.[\w-]+|\[[\w-]+(?:="[^"]*")?\]/g) || [];
+  if (bits.join('') !== rest) throw new Error('假 DOM 不支援的選擇器：' + part);
+  return (e) => (!tag || e.tagName === tag[0].toUpperCase()) && bits.every((b) => {
+    if (b[0] === '#') return e.id === b.slice(1);
+    if (b[0] === '.') return e.classList.contains(b.slice(1));
+    const m = /^\[([\w-]+)(?:="([^"]*)")?\]$/.exec(b);
+    return e.attrs[m[1]] !== undefined && (m[2] === undefined || e.attrs[m[1]] === m[2]);
+  });
+}
+
+function parse(html, root) {
+  const top = new El('template', {});
+  let cur = top;
+  const re = /<!--[\s\S]*?-->|<\/([a-zA-Z0-9]+)\s*>|<([a-zA-Z0-9]+)((?:\s+[^\s=/>]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*\/?>|([^<]+|<)/g;
+  let m;
+  while ((m = re.exec(html))) {
+    if (m[1]) {
+      const t = m[1].toUpperCase();
+      let p = cur; while (p !== top && p.tagName !== t) p = p.parentNode;
+      if (p !== top) cur = p.parentNode;
+    } else if (m[2]) {
+      const attrs = {};
+      (m[3].match(/[^\s=/>]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/g) || []).forEach((a) => {
+        const kv = /^([^\s=]+)(?:\s*=\s*(.*))?$/.exec(a);
+        attrs[kv[1]] = kv[2] === undefined ? '' : unesc(kv[2].replace(/^["']|["']$/g, ''));
+      });
+      const el = new El(m[2], attrs);
+      cur.appendChild(el);
+      if (!VOID.has(m[2].toLowerCase())) cur = el;
+    } else if (m[4]) cur.childNodes.push(unesc(m[4]));
+  }
+  top.childNodes.forEach((c) => { if (typeof c !== 'string') c.parentNode = root; });
+  return top.childNodes;
+}
+
+/* ---------- 一個「分頁」＝一個 vm context ---------- */
+let S = null;       // 目前分頁
+let inflight = 0;
+
+function newPage(view, ticket) {
+  const events = { toasts: [], confirms: [] };
+  const page = { events, confirm: true, clip: '', clipFail: false, hold: null, held: [], fail: null, requests: [] };
+  const fixed = {};
+  ['sheet', 'mask', 'viewer', 'vbody', 'vname', 'vclose', 'toast', 'app', 'meBar', 'foot'].forEach((id) => { fixed[id] = new El('div', { id }); });
+  fixed.toast.onText = (t) => events.toasts.push(t);
+  const body = new El('body', {});
+  const document = {
+    body, documentElement: new El('html', {}),
+    getElementById: (id) => fixed[id] || fixed.sheet.querySelector('#' + id),
+    createElement: (t) => new El(t, {}),
+    execCommand: () => false
+  };
+  const storage = () => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k), clear: () => m.clear() }; };
+
+  function doFetch(url, opts) {
+    inflight++;
+    return fetch(url, opts).then((r) => r.text()).then((t) => ({ text: () => Promise.resolve(t) })).finally(() => { inflight--; });
+  }
+  const fakeFetch = (url, opts) => {
+    if (!String(url).startsWith(API)) return Promise.reject(new Error('測試只准打本機伺服器：' + url));
+    const action = JSON.parse(opts.body).action;
+    page.requests.push(action);
+    if (page.fail === action) return Promise.resolve({ text: () => Promise.resolve(JSON.stringify({ ok: false, code: 'SERVER', message: '系統忙碌，請稍後再試' })) });
+    if (page.hold === action) return new Promise((ok, no) => page.held.push(() => doFetch(url, opts).then(ok, no)));
+    return doFetch(url, opts);
+  };
+
+  class FileReader {
+    readAsDataURL(f) {
+      inflight++;
+      setImmediate(() => { this.result = 'data:application/octet-stream;base64,' + fs.readFileSync(f.path).toString('base64'); inflight--; this.onload(); });
+    }
+  }
+
+  const ctx = {
+    console, setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, URL, URLSearchParams, AbortController, FileReader,
+    fetch: fakeFetch, document, localStorage: storage(), sessionStorage: storage(), isSecureContext: true,
+    navigator: { clipboard: { writeText: (t) => { if (page.clipFail) return Promise.reject(new Error('擋')); page.clip = t; return Promise.resolve(); } } },
+    location: { hostname: 'localhost', search: '?mode=cloud&api=' + API + '/&embed=dzy&view=' + view, pathname: '/index.html', origin: 'http://localhost', reload() {} },
+    confirm: (msg) => { events.confirms.push(msg); return page.confirm; },
+    Staff: {
+      askTicket: (cb) => { inflight++; setImmediate(() => { inflight--; cb(ticket); }); },
+      embedDzy: () => true, logout() {}, onSheetClosed() {}, loadBoard() {}
+    }
+  };
+  ctx.window = ctx;
+  vm.createContext(ctx);
+  ['js/config.js', 'js/logic.js', 'js/ui.js', 'js/api.js', 'js/admin.js'].forEach((f) => {
+    vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8'), ctx, { filename: path.join(ROOT, f) });
+  });
+  page.ctx = ctx; page.sheet = fixed.sheet;
+  S = page;
+  vm.runInContext('Admin.openEmbedded(' + JSON.stringify(view) + ')', ctx);
+}
+
+const tick = () => new Promise((ok) => setImmediate(ok));
+async function idle() {
+  const end = Date.now() + 15000;
+  let quiet = 0;
+  while (quiet < 3) {
+    await tick();
+    if (inflight) { quiet = 0; await new Promise((ok) => setTimeout(ok, 1)); } else quiet++;
+    if (Date.now() > end) throw new Error('等不到請求結束');
+  }
+}
+
+function fire(el, type) {
+  const ev = { target: el, key: '', preventDefault() {} };
+  if (typeof el['on' + type] === 'function') el['on' + type].call(el, ev);
+  for (let p = el; p; p = p.parentNode) (p.listeners[type] || []).forEach((f) => f.call(p, ev));
+}
+
+function find(sel, nth) {
+  const e = S.sheet.querySelectorAll(sel)[nth || 0];
+  if (!e) throw new Error('畫面上找不到 ' + sel);
+  return e;
+}
+
+async function handle(c) {
+  if (c.op === 'open') newPage(c.view, c.ticket);
+  else if (c.op === 'click') {
+    const e = find(c.sel, c.nth);
+    if (!e.disabled) {
+      if (e.tagName === 'INPUT' && e.attrs.type === 'checkbox') { e.checked = !e.checked; fire(e, 'change'); }
+      else if (e.tagName === 'SUMMARY') { const d = e.parentNode; if (d.attrs.open === undefined) d.attrs.open = ''; else delete d.attrs.open; }
+      else fire(e, 'click');
+    }
+  } else if (c.op === 'press') {
+    const e = find(c.sel, c.nth);
+    if (typeof e.onkeydown === 'function') e.onkeydown({ key: c.key === 'Space' ? ' ' : c.key, preventDefault() {} });
+  } else if (c.op === 'fill') {
+    const e = find(c.sel);
+    e.value = c.value; fire(e, 'input');
+  } else if (c.op === 'files') {
+    const e = find('#fFile');
+    const files = c.paths.map((p) => ({ name: path.basename(p), size: fs.statSync(p).size, path: p }));
+    e.onchange({ target: { files } });
+  } else if (c.op === 'observe') {
+    await idle();
+    return new Function('return (' + c.js + ')')()(S.sheet);
+  } else if (c.op === 'events') {
+    await idle();
+    const out = { toasts: S.events.toasts.splice(0), confirms: S.events.confirms.splice(0) };
+    return out;
+  } else if (c.op === 'confirm') S.confirm = c.accept;
+  else if (c.op === 'clipSet') { S.clip = c.text; }
+  else if (c.op === 'clipGet') { await idle(); return S.clip; }
+  else if (c.op === 'clipFail') S.clipFail = c.on;
+  else if (c.op === 'fail') S.fail = c.action;
+  else if (c.op === 'hold') S.hold = c.action;
+  else if (c.op === 'release') { S.hold = null; S.held.splice(0).forEach((f) => f()); }
+  else if (c.op === 'requests') { await idle(); return S.requests.filter((a) => a === c.action).length; }
+  else throw new Error('不認得的指令 ' + c.op);
+  await idle();
+  return null;
+}
+
+const rl = readline.createInterface({ input: process.stdin });
+let chain = Promise.resolve();
+rl.on('line', (line) => {
+  chain = chain.then(async () => {
+    let out;
+    try { out = { ok: true, data: await handle(JSON.parse(line)) }; }
+    catch (e) { out = { ok: false, error: String((e && e.stack) || e) }; }
+    process.stdout.write(JSON.stringify(out) + '\n');
+  });
+});
+rl.on('close', () => { chain.then(() => process.exit(0)); });
