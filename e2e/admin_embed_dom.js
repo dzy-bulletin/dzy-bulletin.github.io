@@ -103,7 +103,7 @@ let inflight = 0;
 
 function newPage(view, ticket) {
   const events = { toasts: [], confirms: [] };
-  const page = { events, confirm: true, clip: '', clipFail: false, hold: null, held: [], fail: null, requests: [] };
+  const page = { events, confirm: true, clip: '', clipFail: false, clipHang: false, clipWaiting: [], legacyOk: false, lastTa: null, hold: null, held: [], fail: null, requests: [] };
   const fixed = {};
   ['sheet', 'mask', 'viewer', 'vbody', 'vname', 'vclose', 'toast', 'app', 'meBar', 'foot'].forEach((id) => { fixed[id] = new El('div', { id }); });
   fixed.toast.onText = (t) => events.toasts.push(t);
@@ -111,8 +111,8 @@ function newPage(view, ticket) {
   const document = {
     body, documentElement: new El('html', {}),
     getElementById: (id) => fixed[id] || fixed.sheet.querySelector('#' + id),
-    createElement: (t) => new El(t, {}),
-    execCommand: () => false
+    createElement: (t) => { const e = new El(t, {}); if (t === 'textarea') page.lastTa = e; return e; },
+    execCommand: () => { if (!page.legacyOk) return false; page.clip = page.lastTa.value; return true; }
   };
   const storage = () => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k), clear: () => m.clear() }; };
 
@@ -124,8 +124,8 @@ function newPage(view, ticket) {
     if (!String(url).startsWith(API)) return Promise.reject(new Error('測試只准打本機伺服器：' + url));
     const action = JSON.parse(opts.body).action;
     page.requests.push(action);
-    const failed = () => ({ text: () => Promise.resolve(JSON.stringify({ ok: false, code: 'SERVER', message: '系統忙碌，請稍後再試' })) });
-    if (page.fail === action) return Promise.resolve(failed());
+    const failed = (code) => ({ text: () => Promise.resolve(JSON.stringify({ ok: false, code: code || 'SERVER', message: '系統忙碌，請稍後再試' })) });
+    if (page.fail === action) return Promise.resolve(failed(page.failCode));
     // poison：下一個這種請求回一份指定的 data（用來讓畫面在重畫時出錯）
     if (page.poison && page.poison.action === action) {
       const data = page.poison.data; page.poison = null;
@@ -133,7 +133,9 @@ function newPage(view, ticket) {
     }
     if (page.hold === action) {
       // holdFail：扣著，放行時回失敗（用來重現「人已經離開表單，失敗才回來」）
-      if (page.holdFail) return new Promise((ok) => page.held.push(() => ok(failed())));
+      if (page.holdFail) { const code = page.holdCode; return new Promise((ok) => page.held.push(() => ok(failed(code)))); }
+      // holdLost：請求照送、伺服器寫完，放行時前端拿到的是逾時（回應弄丟）
+      if (page.holdLost) { const sent = doFetch(url, opts); return new Promise((ok, no) => page.held.push(() => sent.then(() => no(Object.assign(new Error('逾時'), { name: 'AbortError' })), no))); }
       // holdReply：請求照送（伺服器用「現在」的資料回），只是回應扣著不交給畫面，用來重現「舊回應晚到」
       if (page.holdReply) { const sent = doFetch(url, opts); return new Promise((ok, no) => page.held.push(() => sent.then(ok, no))); }
       return new Promise((ok, no) => page.held.push(() => doFetch(url, opts).then(ok, no)));
@@ -151,7 +153,7 @@ function newPage(view, ticket) {
   const ctx = {
     console: { log: console.error, warn: console.error, error: (e) => process.stderr.write('[前端 console.error] ' + String(e).slice(0, 100) + '\n') }, setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, URL, URLSearchParams, AbortController, FileReader,
     fetch: fakeFetch, document, localStorage: storage(), sessionStorage: storage(), isSecureContext: true,
-    navigator: { clipboard: { writeText: (t) => { if (page.clipFail) return Promise.reject(new Error('擋')); page.clip = t; return Promise.resolve(); } } },
+    navigator: { clipboard: { writeText: (t) => { if (page.clipHang) return new Promise((ok, no) => page.clipWaiting.push(no)); if (page.clipFail) return Promise.reject(new Error('擋')); page.clip = t; return Promise.resolve(); } } },
     location: { hostname: 'localhost', search: '?mode=cloud&api=' + API + '/' + (view === 'standalone' ? '' : '&embed=dzy&view=' + view), pathname: '/index.html', origin: 'http://localhost', reload() {} },
     confirm: (msg) => { events.confirms.push(msg); return page.confirm; },
     Staff: {
@@ -244,8 +246,10 @@ async function handle(c) {
   else if (c.op === 'clipSet') { S.clip = c.text; }
   else if (c.op === 'clipGet') { await idle(); return S.clip; }
   else if (c.op === 'clipFail') S.clipFail = c.on;
-  else if (c.op === 'fail') S.fail = c.action;
-  else if (c.op === 'hold') { S.hold = c.action; S.holdReply = !!c.reply; S.holdFail = !!c.fail; }
+  else if (c.op === 'clipHang') { S.clipHang = c.on; S.legacyOk = c.on && c.legacy; }
+  else if (c.op === 'clipReject') S.clipWaiting.splice(0).forEach((no) => no(new Error('擋')));
+  else if (c.op === 'fail') { S.fail = c.action; S.failCode = c.code; }
+  else if (c.op === 'hold') { S.hold = c.action; S.holdReply = !!c.reply; S.holdFail = !!c.fail; S.holdCode = c.code; S.holdLost = !!c.lost; }
   else if (c.op === 'poison') S.poison = { action: c.action, data: c.data };
   else if (c.op === 'release') { S.hold = null; S.held.splice(0).forEach((f) => f()); }
   else if (c.op === 'requests') { await idle(); return S.requests.filter((a) => a === c.action).length; }

@@ -2,7 +2,19 @@
 'use strict';
 var Admin = (function () {
   var L = DZYB, esc = UI.esc;
-  var a = { tab: 'posts', filter: 'on', data: null, expand: null, receipts: {}, rxBusy: {}, rxErr: {}, rxAt: {}, rxSeq: 0, loadSeq: 0, saving: false, edit: null, draft: null, up: null, files: [], upMsg: '', dirty: false, sync: null };
+  var a = { tab: 'posts', filter: 'on', data: null, expand: null, receipts: {}, rxBusy: {}, rxErr: {}, rxAt: {}, rxSeq: 0, loadSeq: 0, saving: false, edit: null, draft: null, up: null, files: [], upMsg: '', dirty: false, sync: null,
+    unsure: {}, seen: 0, reading: false };
+
+  // 後端明確回絕＝確定沒有寫進去。其他失敗（逾時、斷線、回應讀不懂、SERVER）都算「結果不明」
+  var REFUSED = { AUTH: 1, BAD_REQ: 1, BAD_TYPE: 1, TOO_BIG: 1, NOT_FOUND: 1, FORBIDDEN: 1, BUSY: 1, MOVED: 1, BRIDGE: 1, BRIDGE_TIMEOUT: 1 };
+  // 清單畫得出來才收：缺欄位或型別不對的資料一旦進 a.data，之後每次重畫都丟例外，嵌入版沒有別的路可以復原
+  function str(v) { return typeof v === 'string'; }
+  function goodPost(p) {
+    return !!p && str(p.id) && str(p.publishOn) && (!p.expiresOn || str(p.expiresOn)) && Array.isArray(p.units) && Array.isArray(p.files) && p.files.every(Boolean) &&
+      !!p.status && str(p.status.state) && (p.status.state !== 'off' || (str(p.status.offDate) && str(p.status.month)));
+  }
+  function goodData(d) { return !!d && str(d.today) && Array.isArray(d.posts) && d.posts.every(goodPost); }
+  function goodRows(d) { return !!d && Array.isArray(d.rows) && d.rows.every(Boolean); }
 
   // 回條作廢。rxBusy 記的是「在等哪一號請求」，清掉或換號後，舊請求回來對不上就不收
   function dropReceipts() { a.receipts = {}; a.rxBusy = {}; a.rxErr = {}; }
@@ -21,6 +33,7 @@ var Admin = (function () {
     API.admin('receipts', { postId: id }).then(function (r) {
       if (a.rxBusy[id] !== seq) return;
       delete a.rxBusy[id];
+      if (r.ok && !goodRows(r.data)) r = { ok: false, code: 'BAD_DATA', message: '回條資料不完整' };
       if (r.ok) {
         a.receipts[id] = r.data.rows; a.rxAt[id] = Date.now();
         // 清單那一列的「已讀 N／M」改用同一份回條算（算法同後端），才不會跟下面的名單對不上
@@ -57,6 +70,7 @@ var Admin = (function () {
         if (!r.ok || !r.data || !r.data.atoken) { if (r.code === 'DZY_BAD') UI.store.del('atoken'); return denied(r.message || '登入失敗，請重新整理再試'); }
         UI.store.set('atoken', r.data.atoken);
         if (UI.store.get('atoken') !== r.data.atoken) return denied('這個瀏覽器擋住了框框裡的登入資料，請改用一般瀏覽器（Chrome／Safari）開管理系統');
+        if (!goodData(r.data.data)) return denied('清單資料不完整，請重新整理再試');
         setData(r.data.data); render();
       }).catch(function () { denied('登入失敗，請重新整理再試'); });
     });
@@ -73,7 +87,7 @@ var Admin = (function () {
       var done = UI.busy(go, '驗證中…');
       API.call('adminLogin', { pass: s.querySelector('#pc').value }).then(function (r) {
         done();
-        if (r.ok) { UI.store.set('atoken', r.data.atoken); a.tab = 'posts'; if (r.data.data) { setData(r.data.data); render(); } else load(); }   // 登入回應已含設定頁資料
+        if (r.ok) { UI.store.set('atoken', r.data.atoken); a.tab = 'posts'; if (goodData(r.data.data)) { setData(r.data.data); render(); } else load(); }   // 登入回應已含設定頁資料
         else s.querySelector('#pcErr').textContent = r.message;
       });
     };
@@ -82,15 +96,16 @@ var Admin = (function () {
     setTimeout(function () { var el = s.querySelector('#pc'); if (el) el.focus(); }, 50);
   }
 
-  function load(keepScroll) {
+  function load(keepScroll, quiet) {
     var top = keepScroll ? UI.$('sheet').scrollTop : 0;
     if (!a.data) UI.sheet('<div class="bar"><b>設定</b><button data-close>關閉</button></div><div class="body"><div class="loading">載入中</div></div>');
     var t0 = Date.now(), seq = ++a.loadSeq;
     return API.admin('adminData').then(function (r) {
       if (seq !== a.loadSeq) return;                      // 後面又發了一次重抓：這份是舊的，晚到也不能蓋掉新的
+      if (r.ok && !goodData(r.data)) r = { ok: false, code: 'BAD_DATA', message: '清單資料不完整，請稍後再試' };   // 保留手上最後一份可用的
       if (!r.ok) {
         if (r.code === 'AUTH') return r;
-        if (a.data) { UI.toast(r.message); return r; }
+        if (a.data) { if (!quiet) UI.toast(r.message); return r; }
         var es = UI.sheet('<div class="bar"><b>設定</b><button data-close>關閉</button></div><div class="body"><div class="errbox"></div><button class="btn primary" id="adRetry">重試</button></div>');
         es.querySelector('.errbox').textContent = r.message + '（' + Math.round((Date.now() - t0) / 1000) + ' 秒）';
         es.querySelector('#adRetry').onclick = function () { load(); };
@@ -103,6 +118,8 @@ var Admin = (function () {
   }
   // 畫面上開著的就是目前這份草稿的表單（使用者可能打到一半）：清單換新就好、不重畫，免得游標、注音組字、手機鍵盤被打掉
   function typing() { var t = UI.$('fTitle'); return !!t && t.formOf === a.draft && UI.sheetOpen(); }
+  // 寫入沒收到結果之後悄悄重抓清單（畫面上還是公告管理才抓，免得蓋掉別的面板）
+  function refresh() { if (a.data && UI.sheetOpen() && (a.embed || UI.$('lock'))) load(true, true); }
   // 儲存中附件不能動（這次已經送出去了：加了進不去、移除了伺服器上還在）
   function lockFiles(on) {
     var s = UI.$('sheet'), f = s.querySelector('#fFile');
@@ -258,6 +275,7 @@ var Admin = (function () {
     a.draft = p ? { title: p.title, body: p.body, units: p.units.slice(), publishOn: p.publishOn, expiresOn: p.expiresOn || '', pinned: !!p.pinned }
       : { title: '', body: '', units: [], publishOn: a.data.today, expiresOn: '', pinned: false };
     a.files = p ? p.files.slice() : []; a.upMsg = ''; a.tab = 'new';
+    a.seen = p ? a.unsure[p.id] || 0 : 0;   // 開這張表單時，這則有過幾次結果不明的寫入
     a.up = { n: 0 };   // 這份草稿還有幾批附件在上傳；跟著草稿換新，舊草稿的上傳回來也扣不到這裡
     a.reqId = Date.now().toString(36) + Math.random().toString(36).slice(2, 10);   // 冪等鍵綁這份草稿：換草稿就換新
   }
@@ -348,6 +366,8 @@ var Admin = (function () {
     if (a.saving) { q('fSave').disabled = true; q('fSave').textContent = '儲存中…'; lockFiles(true); }
     q('fSave').onclick = function () {
       if (a.saving || stale()) return;                    // 儲存中（含存完重抓清單）不重送
+      // 表單開著的時候，這則才傳回「結果不明」：表單內容可能比後端舊，不送
+      if (a.edit && (a.unsure[a.edit] || 0) !== a.seen) { q('fErr').textContent = '這則上一次寫入沒有收到結果，這張表單可能是舊內容。請按「取消」後重新點「編輯」'; return; }
       if (a.up.n) { q('fErr').textContent = '附件還在上傳，傳完再按一次'; return; }
       var post = Object.assign({ id: a.edit || undefined, files: a.files }, d);
       var bad = L.postProblem(post); if (bad) { q('fErr').textContent = bad; return; }
@@ -361,13 +381,20 @@ var Admin = (function () {
         lockFiles(false);
       };
       API.admin('savePost', { post: post, reqId: a.reqId }).then(function (r) {
+        if (r.ok && !(r.data && goodPost(r.data.post))) r = { ok: false, code: 'BAD_DATA' };
         if (!r.ok) {
+          var lost = !REFUSED[r.code];
+          if (lost && post.id) {
+            a.unsure[post.id] = (a.unsure[post.id] || 0) + 1;
+            if (a.draft === d) a.seen = a.unsure[post.id];   // 原表單再按一次是安全的：同一份內容、同一個 reqId
+          }
           finish();
           if (r.code !== 'AUTH') {
             var er = UI.$('fErr');
-            if (er && a.draft === d) er.textContent = r.message;
-            else UI.toast('剛才那則沒有存成功：' + r.message);   // 已經離開那張表單（取消、改編輯別則）
+            if (er && a.draft === d) er.textContent = lost ? '沒有收到儲存結果，可能已經存好了。留在這一頁直接再按一次就好，不會重複' : r.message;
+            else UI.toast(lost ? '剛才那則沒有收到儲存結果，可能已經存好了，請看清單確認' : '剛才那則沒有存成功：' + r.message);   // 已經離開那張表單（取消、改編輯別則）
           }
+          if (lost) { a.dirty = true; refresh(); }
           return;
         }
         // 先把存好的內容（含附件）寫回手上的清單：清單重抓失敗時，再點「編輯」帶到的也不會是舊附件
@@ -416,7 +443,12 @@ var Admin = (function () {
       var f = queue[i];
       a.upMsg = '上傳中 ' + (i + 1) + '/' + total + '：' + f.name + '（請勿關閉頁面）'; render();
       readB64(f).then(function (b64) { return API.admin('uploadFile', { name: f.name, data: b64 }); })
-        .then(function (r) { if (a.draft !== d) return; if (r.ok) a.files.push(r.data); else if (r.code !== 'AUTH') errs.push(f.name + '：' + r.message); i++; next(); },
+        .then(function (r) {
+          if (a.draft !== d) return;
+          if (r.ok && !(r.data && r.data.id)) r = { ok: false, message: '上傳結果不完整，請再傳一次' };
+          if (r.ok) a.files.push(r.data); else if (r.code !== 'AUTH') errs.push(f.name + '：' + r.message);
+          i++; next();
+        },
           function () { errs.push(f.name + '：讀取檔案失敗'); i++; next(); });
     }
     function showErrs() { var el = UI.$('fErr'); if (el && errs.length) el.innerHTML = errs.map(esc).join('<br>'); }
@@ -463,8 +495,9 @@ var Admin = (function () {
   }
 
   /* ---------- 複製文字（clipboard 不可用時退回手動複製） ---------- */
-  function copyText(t) {
-    if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(t).then(function () { return true; }, function () { return legacyCopy(t); });
+  // still：非同步失敗後走退路前再問一次「這份文字還能用嗎」，不能用回 null（不複製、不顯示）
+  function copyText(t, still) {
+    if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(t).then(function () { return true; }, function () { return still && !still() ? null : legacyCopy(t); });
     return Promise.resolve(legacyCopy(t));
   }
   function legacyCopy(t) {
@@ -494,7 +527,13 @@ var Admin = (function () {
     var done = UI.busy(btn, '…');
     API.admin(action, payload).then(function (r) {
       done();
-      if (!r.ok) { if (r.code !== 'AUTH') UI.toast(r.message); return; }
+      if (!r.ok) {
+        if (r.code === 'AUTH') return;
+        if (!payload.postId || REFUSED[r.code]) { UI.toast(r.message); return; }
+        a.unsure[payload.postId] = (a.unsure[payload.postId] || 0) + 1;   // 置頂／上下架可能已經改了：編輯前要重讀
+        UI.toast('沒有收到結果，可能已經改好了，請看清單確認');
+        a.dirty = true; refresh(); return;
+      }
       if (okMsg) UI.toast(okMsg);
       a.dirty = true;
       if (a.embed && action === 'setPublished') a.expand = null;   // 嵌入的面板：上下架後這則離開目前分類，面板一起收
@@ -509,17 +548,42 @@ var Admin = (function () {
       showCode(st.name, r.data);
     });
   }
+  function find(id) { return a.data.posts.filter(function (p) { return p.id === id; })[0]; }
+  // 開編輯表單。這則有過結果不明的寫入時，手上的清單不能信：一定先讀到最新的，讀不到就不開
+  function editPost(btn, id) {
+    if (!a.unsure[id]) { startEdit(find(id)); render(); return; }
+    if (a.reading) return;
+    a.reading = true;
+    var done = UI.busy(btn, '讀取最新內容…'), from = a.draft, tab = a.tab;
+    load(true, true).then(function (r) {
+      a.reading = false; done();
+      // 等待中人已經走到別的地方（開別則、換分頁、關面板）：不把他拉回來
+      if (a.draft !== from || a.tab !== tab || (a.embed && a.expand !== id) || !UI.sheetOpen()) return;
+      var p = r && r.ok && find(id);
+      if (p) { startEdit(p); render(); }
+      else if (!r || r.code !== 'AUTH') UI.toast('讀不到這則的最新內容，先不開放編輯。請重新整理清單後再按「編輯」');
+    });
+  }
   function bind(s) {
-    var find = function (id) { return a.data.posts.filter(function (p) { return p.id === id; })[0]; };
     s.querySelectorAll('[data-af]').forEach(function (b) { b.onclick = function () { a.filter = b.dataset.af; a.expand = null; render(); }; });
     s.querySelectorAll('[data-cp]').forEach(function (b) {
       b.onclick = function () {
         var p = find(b.dataset.cp), rows = a.receipts[p.id];
         if (!rows) return render();                              // 回條剛作廢、畫面還是舊的：不拿空名單去複製
-        // 面板一直開著名單會舊：超過 5 分鐘先重讀，這次不複製（手動複製的退路也在這一行之後）
-        if (Date.now() - (a.rxAt[p.id] || 0) > 5 * 60000) { forgetReceipts(p.id); UI.toast('名單超過 5 分鐘，已重新讀取，請再按一次複製'); return keepY(render); }
+        var at = a.rxAt[p.id] || 0;
+        var young = function () { return Date.now() - at <= 5 * 60000; };
+        var here = function () { return a.tab === 'posts' && a.expand === p.id && UI.sheetOpen(); };
+        var again = function () {
+          var old = !young() && here();
+          if (here()) { forgetReceipts(p.id); keepY(render); }
+          UI.toast(old ? '名單超過 5 分鐘，已重新讀取，請再按一次複製' : '剛才沒有複製成功，請再按一次複製');
+        };
+        // 面板一直開著名單會舊：超過 5 分鐘先重讀，這次不複製
+        if (!young()) return again();
         var text = L.unsignedText(p.title, rows);
-        copyText(text).then(function (ok) { if (ok) UI.toast('已複製，可以貼到 LINE 群組'); else showText(text); });
+        // 剪貼簿可能拖很久才失敗：走退路前名單要還是這一份、還沒超過 5 分鐘、人也還在這一則
+        copyText(text, function () { return young() && here() && a.receipts[p.id] === rows; })
+          .then(function (ok) { if (ok === null) again(); else if (ok) UI.toast('已複製，可以貼到 LINE 群組'); else showText(text); });
       };
     });
     s.querySelectorAll('[data-rx]').forEach(function (b) {
@@ -544,12 +608,12 @@ var Admin = (function () {
     s.querySelectorAll('[data-re]').forEach(function (b) {
       var p = find(b.dataset.re);
       b.onclick = function () {
-        if (p.expiresOn && p.expiresOn < a.data.today) { UI.toast('已過到期日，請先延後到期日'); startEdit(p); render(); return; }
+        if (p.expiresOn && p.expiresOn < a.data.today) { UI.toast('已過到期日，請先延後到期日'); editPost(b, p.id); return; }
         act(b, 'setPublished', { postId: p.id, on: true }, '已重新上架');
       };
     });
     s.querySelectorAll('[data-pin]').forEach(function (b) { var p = find(b.dataset.pin); b.onclick = function () { act(b, 'setPinned', { postId: p.id, on: !p.pinned }, p.pinned ? '已取消置頂' : '已置頂'); }; });
-    s.querySelectorAll('[data-ed]').forEach(function (b) { b.onclick = function () { startEdit(find(b.dataset.ed)); render(); }; });
+    s.querySelectorAll('[data-ed]').forEach(function (b) { b.onclick = function () { editPost(b, b.dataset.ed); }; });
     if (a.tab === 'new') bindForm(s);
     var q = function (id) { return s.querySelector('#' + id); };
     if (q('sUnit')) q('sUnit').onchange = function () { q('sStore').hidden = !L.STORES[q('sUnit').value]; };

@@ -17,6 +17,11 @@ TICKET = 'e2ea' + '0' * 57 + '005'      # E2E 伺服器認的公告管理入場�
 NO_PERM = '你沒有公告管理權限，或管理系統暫時連不上。沒有權限請洽人資在「同仁名單」幫你勾選「可管理公告」。'
 
 # 兩種驅動共用的取值程式（只用 querySelector／textContent／getAttribute／classList／value／checked）
+LOST_FORM = '沒有收到儲存結果，可能已經存好了。留在這一頁直接再按一次就好，不會重複'
+LOST_ACT = '沒有收到結果，可能已經改好了，請看清單確認'
+STALE_FORM = '這則上一次寫入沒有收到結果，這張表單可能是舊內容。請按「取消」後重新點「編輯」'
+UNREADABLE = '讀不到這則的最新內容，先不開放編輯。請重新整理清單後再按「編輯」'
+
 OBSERVE_JS = r"""(root) => {
   const txt = (e) => (e ? e.textContent : null);
   const all = (s, r) => Array.from((r || root).querySelectorAll(s));
@@ -700,7 +705,7 @@ class Flow(object):
         for other, label in ((False, '取消編輯'), (True, '改編輯別則')):
             self.open_posts()
             self.edit_row(pa)
-            self.d.hold('savePost', fail=True)
+            self.d.hold('savePost', fail=True, code='BAD_REQ')      # 後端明確回絕；結果不明的在 probe_lost_*
             self.d.click('#fSave')
             self.d.click('#fCancel')
             if other:
@@ -751,14 +756,218 @@ class Flow(object):
         self.d.click('#fSave')
         self.eq('舊表單再按：改畫成清單、不送出', [len(self.d.texts('#fTitle')), self.d.requests('savePost') - n0], [0, 0])
 
-    def probe_render_throws(self):
-        """存完重畫清單時出錯，也要解鎖。"""
-        p = self.on_posts()[0]
+    def probe_bad_list(self):
+        """清單重抓回壞資料：不能進畫面的狀態，解鎖後要真的能繼續取消、再編輯、再儲存。"""
+        bad = {'today': self.W.today, 'posts': [None], 'staff': [], 'quota': None}
+        pa = self.server_on()[0]
+        t1, t2 = '壞清單一 %d' % self.seed, '壞清單二 %d' % self.seed
         self.open_posts()
-        self.edit_row(p)
-        self.d.poison('adminData', {'today': self.W.today, 'posts': [None], 'staff': [], 'quota': None})
+        self.edit_row(pa)
+        self.d.fill('#fTitle', t1)
+        self.d.poison('adminData', bad)
         self.d.click('#fSave')
-        self.eq('重抓回來的清單畫不出來：儲存鈕有解鎖', self.d.disabled('#fSave'), False)
+        self.eq('存完清單是壞的：提示已存好、清單沒更新', self.toasts()[-1:], ['已儲存，但清單沒有更新成功，請重新整理'])
+        self.eq('存完清單是壞的：保留可用的清單、看得到剛存的標題', [self.obs()['kind'], any(t1 in r['title'] for r in self.obs()['rows'])], ['posts', True])
+        self.edit_row(pa)
+        self.d.click('#fCancel')
+        self.eq('存完清單是壞的：之後編輯、取消都能用', self.obs()['kind'], 'posts')
+        self.edit_row(pa)
+        self.d.fill('#fTitle', t2)
+        self.d.click('#fSave')
+        self.eq('存完清單是壞的：之後再存也能用', [self.post_by_id(pa['id'])['title'], self.toasts()[-1:]], [t2, ['已儲存']])
+        self.open_posts()
+        self.open_row(pa['id'])
+        self.d.poison('adminData', bad)
+        self.d.click('[data-pin="%s"]' % pa['id'])
+        self.eq('置頂後清單是壞的：提示', self.toasts()[-1:], ['清單資料不完整，請稍後再試'])
+        self.d.click('[data-ed="%s"]' % pa['id'])
+        self.eq('置頂後清單是壞的：面板照常可以操作', self.obs()['kind'], 'form')
+
+    def probe_bad_save_reply(self):
+        """儲存回應缺內容：當成結果不明，鈕不能卡死。"""
+        pa = self.server_on()[0]
+        title = '回應缺內容 %d' % self.seed
+        self.open_posts()
+        self.edit_row(pa)
+        self.d.fill('#fTitle', title)
+        self.d.poison('savePost', {'post': {}})
+        self.d.click('#fSave')
+        self.eq('儲存回應缺內容：鈕可按、提示結果不明', [self.d.disabled('#fSave'), self.obs()['err']], [False, LOST_FORM])
+        self.d.click('#fSave')
+        self.eq('儲存回應缺內容：原表單再按一次存得進去', [self.post_by_id(pa['id'])['title'], self.toasts()[-1:]], [title, ['已儲存']])
+
+    def probe_bad_receipts(self):
+        p = self.unsigned_post()[0]
+        self.open_posts()
+        self.d.poison('receipts', {'rows': [None]})
+        self.open_row(p['id'])
+        hints = lambda: [h for s in self.obs()['panel']['secs'] for h in s['hints']]
+        self.eq('回條是壞資料：面板講讀取失敗', hints(), ['回條讀取失敗：回條資料不完整'])
+        self.d.click('[data-rr="%s"]' % p['id'])
+        self.check('回條是壞資料：按再試一次就好了', not any('失敗' in h for h in hints()) and not any(s['loading'] for s in self.obs()['panel']['secs'])
+                   and len(self.obs()['panel']['secs']) == 3, self.obs()['panel']['secs'])
+
+    def probe_bad_upload(self):
+        self.files_tmp()
+        pa = next(x for x in self.server_on() if len(x['files']) < 5)
+        names = [f['name'] for f in pa['files']]
+        self.open_posts()
+        self.edit_row(pa)
+        self.d.poison('uploadFile', None)
+        self.d.upload(self.pdfs[:1])
+        self.eq('上傳回應缺內容：提示、附件不變', [self.obs()['err'], self.obs()['form']['files']],
+                [os.path.basename(self.pdfs[0]) + '：上傳結果不完整，請再傳一次', names])
+        self.d.click('#fSave')
+        self.eq('上傳回應缺內容：之後照常可以存', [self.server_files(pa['id']), self.toasts()[-1:]], [names, ['已儲存']])
+
+    # ----- 寫入結果不明（逾時、回應弄丟） -----
+    def server_on(self):
+        return [p for p in self.server_posts() if p['status']['state'] == 'on']
+
+    def lost_save(self, pa, reopen=False, fail_refresh=False):
+        """開 pa、加一個附件、按儲存；伺服器寫了但回應弄丟。回傳伺服器上應有的附件名單。"""
+        self.files_tmp()
+        names = [f['name'] for f in pa['files']] + [os.path.basename(self.pdfs[0])]
+        self.open_posts()
+        self.edit_row(pa)
+        self.d.upload(self.pdfs[:1])
+        self.d.hold('savePost', lost=True)
+        self.d.click('#fSave')
+        if reopen:
+            self.d.click('#fCancel')
+            self.edit_row(pa)
+        if fail_refresh:
+            self.d.fail('adminData')
+        self.d.release()
+        return names
+
+    def lost_target(self):
+        self.files_tmp()
+        new = os.path.basename(self.pdfs[0])
+        return min((p for p in self.server_on() if len(p['files']) < 5 and new not in [f['name'] for f in p['files']]), key=lambda p: len(p['files']))
+
+    def probe_lost_reedit(self):
+        """回應弄丟 → 取消 → 再編輯只改標題：附件不能被舊清單蓋掉。"""
+        pa = self.lost_target()
+        names = self.lost_save(pa)
+        self.eq('回應弄丟：伺服器其實寫進去了、表單講明可能已存好', [self.server_files(pa['id']), self.obs()['err']], [names, LOST_FORM])
+        self.d.click('#fCancel')
+        self.edit_row(pa)
+        self.eq('回應弄丟後再編輯：表單帶到剛寫進去的附件', self.obs()['form']['files'], names)
+        self.d.fill('#fTitle', '只改標題 %d' % self.seed)
+        self.d.click('#fSave')
+        self.eq('回應弄丟後只改標題儲存：附件還在', [self.server_files(pa['id']), self.post_by_id(pa['id'])['title']], [names, '只改標題 %d' % self.seed])
+
+    def probe_lost_unreadable(self):
+        """回應弄丟而且清單也讀不到：不開放編輯那一則。"""
+        pa = self.lost_target()
+        names = self.lost_save(pa, fail_refresh=True)
+        self.d.click('#fCancel')
+        self.toasts()
+        self.d.click('[data-ed="%s"]' % pa['id'])
+        self.eq('讀不到最新內容：不開放編輯、有提示', [self.obs()['kind'], self.toasts()[-1:]], ['posts', [UNREADABLE]])
+        self.d.fail(None)
+        self.d.click('[data-ed="%s"]' % pa['id'])
+        self.eq('讀得到之後再按編輯：帶最新附件開表單', self.obs()['form']['files'], names)
+
+    def probe_lost_resend(self):
+        """回應弄丟後不取消、原表單直接再按一次：安全（同一份內容、同一個冪等鍵）。"""
+        pa = self.lost_target()
+        n0 = len(self.server_posts())
+        names = self.lost_save(pa)
+        self.toasts()
+        self.d.click('#fSave')
+        self.eq('原表單再按一次：附件在、沒多一則、提示已儲存', [self.server_files(pa['id']), len(self.server_posts()), self.toasts()[-1:]], [names, n0, ['已儲存']])
+
+    def probe_lost_new(self):
+        self.files_tmp()
+        n0, title = len(self.server_posts()), '回應弄丟的新公告 %d' % self.seed
+        name = [os.path.basename(self.pdfs[0])]
+        self.d.open('new', TICKET)
+        self.d.fill('#fTitle', title)
+        self.d.click('#uAll')
+        self.d.upload(self.pdfs[:1])
+        self.d.hold('savePost', lost=True)
+        self.d.click('#fSave')
+        self.d.release()
+        made = [p for p in self.server_posts() if p['title'] == title]
+        self.eq('新公告回應弄丟：已建立一則', [len(self.server_posts()), len(made)], [n0 + 1, 1])
+        self.d.click('#fSave')
+        self.toasts()
+        self.eq('新公告原表單再按一次：不會變兩則、附件在', [len(self.server_posts()), self.server_files(made[0]['id'])], [n0 + 1, name])
+
+    def probe_lost_reopened(self):
+        """等回應時取消又點開同一則（舊內容），之後回應弄丟：這張舊表單不能存。"""
+        pa = self.lost_target()
+        names = self.lost_save(pa, reopen=True)
+        self.d.click('#fSave')
+        self.eq('重開的舊表單：不給存、附件還在', [self.obs()['err'], self.server_files(pa['id'])], [STALE_FORM, names])
+        self.d.click('#fCancel')
+        self.edit_row(pa)
+        self.eq('取消再點編輯：拿到最新附件', self.obs()['form']['files'], names)
+
+    def probe_lost_pin(self):
+        """置頂回應弄丟：清單自己更新；讀不到時不開放編輯（舊的置頂狀態會蓋回去）。"""
+        pa = self.server_on()[0]
+        pin = '[data-pin="%s"]' % pa['id']
+        ed = '[data-ed="%s"]' % pa['id']
+        row = lambda: next(r['title'] for r in self.obs()['rows'] if r['id'] == pa['id']).startswith('📌')
+        self.open_posts()
+        self.open_row(pa['id'])
+        self.d.hold('setPinned', lost=True)
+        self.d.click(pin)
+        self.d.release()
+        self.eq('置頂回應弄丟：提示、清單自己更新', [self.toasts()[-1:], row()], [[LOST_ACT], not pa['pinned']])
+        self.d.hold('setPinned', lost=True)
+        self.d.click(pin)
+        self.d.fail('adminData')
+        self.d.release()
+        self.toasts()
+        self.d.click(ed)
+        self.eq('置頂回應弄丟、清單讀不到：不開放編輯', [self.obs()['kind'], self.toasts()[-1:]], ['posts', [UNREADABLE]])
+        self.d.fail(None)
+        self.d.click(ed)
+        self.d.fill('#fTitle', '置頂後改標題 %d' % self.seed)
+        self.d.click('#fSave')
+        self.eq('讀到最新再編輯：置頂狀態沒被蓋回去', self.post_by_id(pa['id'])['pinned'], pa['pinned'])
+
+    def probe_copy_async(self):
+        """剪貼簿卡很久才失敗：走退路前再查一次時效與回條是不是同一份。"""
+        old_note, fail_note = ['名單超過 5 分鐘，已重新讀取，請再按一次複製'], ['剛才沒有複製成功，請再按一次複製']
+        for legacy in (False, True):
+            p, who = self.unsigned_post()
+            cp = '[data-cp="%s"]' % p['id']
+            label = '剪貼簿拖過 5 分鐘才失敗（%s）' % ('舊式複製可用' if legacy else '只能手動')
+            self.open_posts()
+            self.open_row(p['id'])
+            self.d.clip_set('（原本的東西）')
+            self.d.clip_hang(True, legacy)
+            self.d.advance(290000)
+            self.d.click(cp)
+            self.sign(p, who)
+            self.d.advance(20000)
+            self.d.clip_reject()
+            self.eq(label + '：不複製、不顯示舊文字、提示', [self.d.clip_get(), self.obs().get('manual'), self.toasts()[-1:]], ['（原本的東西）', None, old_note])
+            self.d.clip_hang(False)
+            self.check_latest(label + '重讀後', p)
+        p = self.unsigned_post()[0]
+        cp = '[data-cp="%s"]' % p['id']
+        self.open_posts()
+        self.open_row(p['id'])
+        self.d.clip_set('（原本的東西）')
+        self.d.clip_hang(True, True)
+        self.d.click(cp)
+        self.toggle_pin(p)
+        self.d.clip_reject()
+        self.eq('剪貼簿失敗前清單已重抓：不複製舊名單', [self.d.clip_get(), self.toasts()[-1:]], ['（原本的東西）', fail_note])
+        self.d.click(cp)
+        self.d.clip_reject()
+        self.eq('時效內、名單沒換：舊式複製退路照舊', [self.d.clip_get(), self.toasts()[-1:]], [self.W.copy_text(p), ['已複製，可以貼到 LINE 群組']])
+        self.d.clip_hang(True)
+        self.d.click(cp)
+        self.d.clip_reject()
+        self.eq('時效內、名單沒換：手動複製退路照舊', self.obs().get('manual'), self.W.copy_text(p))
+        self.d.clip_hang(False)
 
     def probe_standalone_edit_reload_fail(self):
         """獨立版：改了對象、清單重抓失敗，展開的名單不能還是存檔前的。"""
@@ -882,7 +1091,7 @@ class Flow(object):
         names = [f['name'] for f in pa['files']]
         self.open_posts()
         self.edit_row(pa)
-        self.d.hold('savePost', fail=True)
+        self.d.hold('savePost', fail=True, code='BAD_REQ')
         self.d.click('#fSave')
         self.eq('儲存中：移除鈕停用', self.d.disabled('[data-rmf="0"]'), True)
         self.d.force('[data-rmf="0"]')
@@ -959,7 +1168,7 @@ class Flow(object):
         self.d.fill('#fTitle', title)
         self.d.click('#uAll')
         self.d.upload(self.pdfs[:2])
-        self.d.fail('savePost')
+        self.d.fail('savePost', code='BAD_REQ')
         self.d.click('#fSave')
         o = self.obs()
         self.eq('存檔失敗：原因、附件留著、鈕可按', [o['err'], len(o['form']['files']), self.d.disabled('#fSave')], ['系統忙碌，請稍後再試', 2, False])
@@ -1039,10 +1248,13 @@ class Flow(object):
                 self.probe_double_save_new, self.probe_save_error, self.probe_leave_error, self.probe_save_other_draft,
                 self.probe_save_left_list, self.probe_save_same_again, self.probe_remove_while_saving,
                 self.probe_double_save_edit, self.probe_reload_fail, self.probe_reload_fail_new]
-        if self.d.standalone:          # 獨立網址與故意餵壞資料的只跑假 DOM
+        if self.d.standalone:          # 獨立網址、故意餵壞資料、弄丟回應、剪貼簿卡住的只跑假 DOM
+            todo.insert(todo.index(self.probe_copy_stale) + 1, self.probe_copy_async)
             todo += [self.probe_standalone, self.probe_standalone_reopen, self.probe_standalone_tab_back,
                      self.probe_standalone_saving_redraw, self.probe_standalone_reload_while_typing, self.probe_stale_form,
-                     self.probe_render_throws, self.probe_standalone_edit_reload_fail]
+                     self.probe_standalone_edit_reload_fail, self.probe_bad_list, self.probe_bad_save_reply,
+                     self.probe_bad_receipts, self.probe_bad_upload, self.probe_lost_reedit, self.probe_lost_unreadable,
+                     self.probe_lost_resend, self.probe_lost_new, self.probe_lost_reopened, self.probe_lost_pin]
         for fn in todo:
             try:
                 fn()

@@ -117,9 +117,12 @@ class DomDriver(object):
     def clip_set(self, t): self.cmd(op='clipSet', text=t)
     def clip_get(self): return self.cmd(op='clipGet')
     def clip_fail(self, v): self.cmd(op='clipFail', on=v)
-    def fail(self, action): self.cmd(op='fail', action=action)
-    def hold(self, action, reply=False, fail=False): self.cmd(op='hold', action=action, reply=reply, fail=fail)
+    # code＝回的錯誤碼（預設 SERVER＝結果不明）；lost＝請求照送、伺服器寫了，回應當成逾時弄丟
+    def fail(self, action, code=None): self.cmd(op='fail', action=action, code=code)
+    def hold(self, action, reply=False, fail=False, code=None, lost=False): self.cmd(op='hold', action=action, reply=reply, fail=fail, code=code, lost=lost)
     def poison(self, action, data): self.cmd(op='poison', action=action, data=data)
+    def clip_hang(self, on, legacy_ok=False): self.cmd(op='clipHang', on=on, legacy=legacy_ok)
+    def clip_reject(self): self.cmd(op='clipReject')
     def advance(self, ms): self.cmd(op='advance', ms=ms)
     def mark(self, sel): self.cmd(op='mark', sel=sel)
     def marked(self, sel): return self.cmd(op='marked', sel=sel)
@@ -267,6 +270,7 @@ class PwDriver(object):
         self.pending, self.held, self.counts = set(), [], {}
         self.hold_action = self.fail_action = None
         self.hold_reply = self.hold_fail = False
+        self.hold_code = self.fail_code = 'SERVER'
         self.confirms, self.accept, self.errors = [], True, []
         self.shots = 0
         page.on('dialog', self._dialog)
@@ -292,7 +296,7 @@ class PwDriver(object):
         if action and action == self.fail_action:
             origin = req.headers.get('origin', '*')
             return route.fulfill(status=200, content_type='application/json', headers={'Access-Control-Allow-Origin': origin},
-                                 body=json.dumps({'ok': False, 'code': 'SERVER', 'message': '系統忙碌，請稍後再試'}, ensure_ascii=False))
+                                 body=json.dumps({'ok': False, 'code': self.fail_code, 'message': '系統忙碌，請稍後再試'}, ensure_ascii=False))
         if action and action == self.hold_action:
             # hold_reply：請求先送出拿到回應，扣著不交給畫面（重現「舊回應晚到」）；hold_fail：放行時回失敗
             self.held.append((route, route.fetch() if self.hold_reply else None, self.hold_fail))
@@ -391,8 +395,9 @@ class PwDriver(object):
             navigator.clipboard.writeText = () => Promise.reject(new Error('擋')); document.execCommand = () => false; }
           else { navigator.clipboard.writeText = window.__w; document.execCommand = window.__x; } }""", v)
 
-    def fail(self, action): self.fail_action = action
-    def hold(self, action, reply=False, fail=False): self.hold_action, self.hold_reply, self.hold_fail = action, reply, fail
+    def fail(self, action, code=None): self.fail_action, self.fail_code = action, code or 'SERVER'
+    def hold(self, action, reply=False, fail=False, code=None):
+        self.hold_action, self.hold_reply, self.hold_fail, self.hold_code = action, reply, fail, code or 'SERVER'
 
     def release(self):
         self.hold_action = None
@@ -401,7 +406,7 @@ class PwDriver(object):
             self.pending.add(r.request)
             if fail:
                 r.fulfill(status=200, content_type='application/json', headers={'Access-Control-Allow-Origin': r.request.headers.get('origin', '*')},
-                          body=json.dumps({'ok': False, 'code': 'SERVER', 'message': '系統忙碌，請稍後再試'}, ensure_ascii=False))
+                          body=json.dumps({'ok': False, 'code': self.hold_code, 'message': '系統忙碌，請稍後再試'}, ensure_ascii=False))
             elif resp:
                 r.fulfill(response=resp)
             else:
