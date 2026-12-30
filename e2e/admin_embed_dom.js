@@ -249,8 +249,10 @@ async function handle(c) {
     vm.runInContext('(function () { var f = DZYB.fmtMD; DZYB.fmtMD = function (d) { if (d === ' + JSON.stringify(c.mark) + ' && new Error().stack.indexOf(' + JSON.stringify(c.only || '') + ') >= 0) throw new TypeError("sabotage"); return f(d); }; })()', S.ctx);
   } else if (c.op === 'copyEvent') {    // 使用者在手動複製畫面長按複製
     const ta = find('textarea'); let data = null, stopped = false;
+    if (c.collapsed) ta.selectionStart = ta.selectionEnd = 0;   // 沒選到字：瀏覽器不會寫剪貼簿
+    else { delete ta.selectionStart; delete ta.selectionEnd; }
     if (typeof ta.oncopy === 'function') ta.oncopy({ preventDefault() { stopped = true; }, clipboardData: { setData: (t, v) => { data = v; } } });
-    if (!stopped) S.clip = ta.value; else if (data !== null) S.clip = data;
+    if (stopped) { if (data !== null) S.clip = data; } else if (!c.collapsed) S.clip = ta.value;
   }
   else if (c.op === 'reload') newPage(c.view, c.ticket, { session: S.session, late: S.late, mono: S.mono, skew: S.ctx.__skew, name: c.newFrame ? '' : S.ctx.name });
   else if (c.op === 'token') vm.runInContext('UI.store.set("atoken", ' + JSON.stringify(c.value) + ')', S.ctx);

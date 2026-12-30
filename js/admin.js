@@ -707,12 +707,28 @@ var Admin = (function () {
 
   /* ---------- 複製文字（clipboard 不可用時退回手動複製） ---------- */
   // still：非同步失敗後走退路前再問一次「這份文字還能用嗎」，不能用回 null（不複製、不顯示）
-  // copying＝正在寫進剪貼簿的正常內容筆數；寫成功就代表剪貼簿裡的舊名單已經被蓋掉，不用再補寫提示
-  var copying = 0, spoil = null, watching = false;
+  /* 複製相關的訊息分兩樣、分開放、互不蓋掉。
+   * (i) 剪貼簿警告（變數 spoil、元素 .copy-warn）：不能用的名單寫進了剪貼簿。
+   *     無＝沒有這回事；待補寫＝舊名單可能還在，之後點畫面／回到這一頁會再寫一次提示文字；
+   *     過期＝同樣可能還在，但改寫失敗超過 10 分鐘不再補寫；已清掉＝已換成提示文字，訊息留到按「知道了」。
+   *
+   *     事件 ＼ 目前狀態                     無        待補寫            過期      已清掉
+   *     名單寫進去了但已不能用               待補寫    待補寫（重新算）  待補寫    待補寫
+   *     之後一次複製確認成功                 無        無                無        無
+   *     補寫成功                             —         已清掉            —         —
+   *     手動複製畫面到期後按複製（寫提示）   無        已清掉            已清掉    已清掉
+   *     補寫被拒                             —         待補寫            —         —
+   *     改寫失敗超過 10 分鐘                 —         過期              —         —
+   *     按「知道了」                         —         無                無        無
+   *     複製沒成／還沒結果、超過 10 秒、切換公告、清單重抓、面板開關、重畫     一律不變
+   *
+   * (ii) 短暫提示（.copy-note）：只有「超過 10 秒還沒完成」。該次複製一有結果（或按它的「知道了」）就收，不影響 (i)。 */
+  var MAYBE_OLD = '剪貼簿裡可能是舊名單，請不要貼上。請回到公告再按一次複製。';
+  var copying = 0, spoil = null, watching = false;           // copying＝正在寫進剪貼簿的正常內容筆數
   function copyText(t, still) {
     if (t === EXPIRED_TEXT) return writeClip(t);
     copying++;
-    return writeClip(t, still).then(function (ok) { copying--; if (ok) spoil = null; return ok; });
+    return writeClip(t, still).then(function (ok) { copying--; if (ok) endSpoil(); return ok; });   // 寫成功＝舊的已被蓋掉
   }
   function writeClip(t, still) {
     if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(t).then(function () { return true; }, function () { return still && !still() ? null : legacyCopy(t); });
@@ -735,43 +751,61 @@ var Admin = (function () {
     var expire = function () { ta.value = EXPIRED_TEXT; s.querySelector('.hint').textContent = '名單超過 5 分鐘，已經收起來。請按「返回」，重新讀取後再複製。'; };
     var timer = setTimeout(expire, Math.max(0, COPY_MS - age(at)) + 1000);
     ta.oncopy = function (e) {
-      if (age(at) <= COPY_MS) { spoil = null; copyWarn(''); return; }   // 自己按出來的新名單：不要再補寫蓋掉
-      e.preventDefault(); if (e.clipboardData) { e.clipboardData.setData('text/plain', EXPIRED_TEXT); spoil = null; copyWarn(''); }
+      if (age(at) <= COPY_MS) {                              // 自己按出來的新名單（沒選到字就沒寫進去，不算）
+        if (typeof ta.selectionStart !== 'number' || ta.selectionStart !== ta.selectionEnd) endSpoil();
+        return;
+      }
+      e.preventDefault(); if (e.clipboardData) { e.clipboardData.setData('text/plain', EXPIRED_TEXT); if (spoil) cleared(spoil, '已清掉剪貼簿裡的舊名單'); }
       expire();
     };
     UI.onLeave(function () { clearTimeout(timer); });
   }
-  // 不會自己消失的複製警告（掛在 body 上，清單重畫洗不掉）；空字串＝收掉
-  var warnBox = null;
-  function copyWarn(text) {
-    if (!text) { if (warnBox) { warnBox.remove(); warnBox = null; } return; }
-    if (!warnBox) {
-      warnBox = document.createElement('div'); warnBox.className = 'copy-warn'; warnBox.setAttribute('role', 'alert');
-      warnBox.innerHTML = '<span></span><button type="button" class="btn ghost small">知道了</button>';
-      document.body.appendChild(warnBox);
-      warnBox.querySelector('button').onclick = function () { spoil = null; copyWarn(''); };   // 看過了＝不要再補寫
-    }
+  // 兩種訊息掛在 body 上（清單重畫洗不掉），同一個容器往上疊；各有各的元素與「知道了」
+  var msgs = null, warnBox = null, noteBox = null, slowCopies = 0;
+  function msgBox(cls, role, onOk) {
+    if (!msgs) { msgs = document.createElement('div'); msgs.className = 'copy-msgs'; document.body.appendChild(msgs); }
+    var box = document.createElement('div'); box.className = cls; box.setAttribute('role', role);
+    box.innerHTML = '<span></span><button type="button" class="btn ghost small">知道了</button>';
+    msgs.appendChild(box);
+    box.querySelector('button').onclick = onOk;
+    return box;
+  }
+  // (i) 只有下面三個函式動它
+  function showSpoil(text) {
+    if (!warnBox) warnBox = msgBox('copy-warn', 'alert', endSpoil);      // 按「知道了」＝不要再補寫
     warnBox.querySelector('span').textContent = text;
+  }
+  function cleared(job, text) { job.state = 'cleared'; showSpoil(text); }
+  function endSpoil() { spoil = null; if (warnBox) { warnBox.remove(); warnBox = null; } }
+  // (ii)
+  function hideNote() { if (noteBox) { noteBox.remove(); noteBox = null; } }
+  function slowCopy(n) {
+    slowCopies += n;
+    if (!slowCopies) return hideNote();
+    if (n < 0) return;
+    if (!noteBox) noteBox = msgBox('copy-note', 'status', hideNote);
+    noteBox.querySelector('span').textContent = '複製還沒完成，請先不要貼上；完成後這裡會告訴你。';
   }
   // 不能用的名單已經寫進剪貼簿、收不回來：再寫一次蓋掉。改寫沒成就留著「請不要貼上」，
   // 之後使用者點畫面或回到這一頁時再補寫（頁面失焦時瀏覽器會拒絕寫剪貼簿）。
   // 只在改寫失敗後 10 分鐘內補：更久以後剪貼簿多半是使用者別處複製的東西，不能蓋
   function spoilCopy() {
-    copyWarn('剪貼簿裡可能是舊名單，請不要貼上。請回到公告再按一次複製。');
+    var job = spoil = { state: 'pending', at: stamp(), failed: false };
+    showSpoil(MAYBE_OLD);
     watchSpoil();
-    writeSpoil(spoil = { at: stamp(), failed: false }, '剛才那次複製太晚完成，名單已經不能用：剪貼簿已換成提示文字。請回到公告再按一次複製。');
+    writeSpoil(job, '剛才那次複製太晚完成，名單已經不能用：剪貼簿已換成提示文字。請回到公告再按一次複製。');
   }
   function writeSpoil(job, done) {
     copyText(EXPIRED_TEXT).then(function (ok) {
-      if (spoil !== job) return;                             // 期間有新的成功複製、按了「知道了」，或別次已經補寫成功
-      if (!ok) { if (!job.failed) { job.failed = true; job.at = stamp(); } return; }
-      spoil = null;
-      copyWarn(done);
+      if (spoil !== job || job.state === 'cleared') return;  // 期間有新的成功複製、按了「知道了」、又有新的舊名單，或別次已經補寫成功
+      if (ok) return cleared(job, done);
+      if (!job.failed) { job.failed = true; job.at = stamp(); }
     });
   }
   function retrySpoil() {
-    if (spoil && age(spoil.at) > SPOIL_MS) spoil = null;     // 逾時不補，警告照舊留著
-    if (spoil && !copying && document.visibilityState !== 'hidden') writeSpoil(spoil, '已清掉剪貼簿裡的舊名單');
+    if (!spoil || spoil.state !== 'pending') return;
+    if (age(spoil.at) > SPOIL_MS) { spoil.state = 'expired'; return; }   // 逾時不補，警告照舊留著
+    if (!copying && document.visibilityState !== 'hidden') writeSpoil(spoil, '已清掉剪貼簿裡的舊名單');
   }
   // click 用冒泡階段：複製鈕自己的處理先跑，有新的複製在寫就不補寫
   function watchSpoil() {
@@ -881,15 +915,15 @@ var Admin = (function () {
         if (!young()) return again();
         var text = L.unsignedText(p.title, rows);
         // 剪貼簿可能拖很久：超過 10 秒先講還沒完成；完成（不論成敗）當下一律再查一次 valid
-        var slow = setTimeout(function () { copyWarn('複製還沒完成，請先不要貼上；完成後這裡會告訴你。'); }, COPY_SLOW_MS);
+        var noted = false, slow = setTimeout(function () { noted = true; slowCopy(1); }, COPY_SLOW_MS);
         copyText(text, valid).then(function (ok) {
           clearTimeout(slow);
+          if (noted) slowCopy(-1);
           if (ok && !valid()) {                                 // 已寫進剪貼簿但不能用了
             spoilCopy();
             if (here()) { forgetReceipts(p.id); keepY(render); }
             return;
           }
-          copyWarn('');
           if (ok === null) return again();
           if (!ok) return valid() ? showText(text, at) : again();
           UI.toast('已複製，可以貼到 LINE 群組');

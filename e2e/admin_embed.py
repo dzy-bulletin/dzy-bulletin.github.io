@@ -138,7 +138,7 @@ class DomDriver(object):
     def open_poisoned(self, view, ticket, action, data): self.cmd(op='open', view=view, ticket=ticket, poison={'action': action, 'data': data})
     def errors(self): return self.cmd(op='errors')
     def sabotage(self, mark, only=''): self.cmd(op='sabotage', mark=mark, only=only)
-    def copy_event(self): self.cmd(op='copyEvent')
+    def copy_event(self, collapsed=False): self.cmd(op='copyEvent', collapsed=collapsed)
     def win_focus(self): self.cmd(op='winFocus')
     def visible(self): self.cmd(op='visible')
     def clip_hang(self, on, legacy_ok=False): self.cmd(op='clipHang', on=on, legacy=legacy_ok)

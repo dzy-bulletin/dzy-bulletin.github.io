@@ -27,6 +27,7 @@ WAIT_ACT = '這則上一次儲存的結果還沒確定，請稍後再按一次'
 IN_FLIGHT = '這則還在儲存中，請等結果出來再按一次'
 NEW_CONFIRMED = '上一次按上架的公告已確認建立。請先到清單確認，還要再新增一則就再按一次'
 EXPIRED_TEXT = '未簽名名單已過期，請回公告管理重新複製'
+SLOW_NOTE = '複製還沒完成，請先不要貼上；完成後這裡會告訴你。'
 NEW_EXPIRED = '上一次按上架的結果一直沒有確定。請先到清單確認有沒有那一則，要新增就再按一次'
 OTHER_LOGIN = '上一次按儲存的結果還沒確定（重新載入或換人登入前送出的），約 %d 分鐘後再操作'
 DECLINED = '先不存入。約 %d 分鐘後再操作，屆時以清單為準'
@@ -1740,6 +1741,176 @@ class Flow(object):
         self.d.visible()
         self.eq('按「知道了」之後：不補寫', [self.d.clip_get(), self.warns()], [old, []])
 
+    # ----- 剪貼簿警告的狀態表（js/admin.js「事件 × 目前狀態 → 新狀態」），逐格 -----
+    CLEARED = '已清掉剪貼簿裡的舊名單'
+    STATES = ('none', 'pending', 'expired', 'cleared')
+
+    def stale_write(self, p):
+        """目前這一頁上：名單寫進剪貼簿時面板已關（不能用了），改寫又被拒。回傳寫進去的舊名單。"""
+        self.d.clip_fail(False)
+        if not self.obs().get('panel'):
+            self.open_row(p['id'])
+        self.d.clip_hang(True)
+        self.d.click('[data-cp="%s"]' % p['id'])
+        self.close_panel()
+        self.d.clip_accept()
+        self.d.clip_reject()
+        self.d.clip_hang(False)
+        return self.d.clip_get()
+
+    def to_state(self, p, state):
+        """重開一頁、做出指定狀態。回傳時剪貼簿「寫不進去」（之後點畫面不會自己補寫掉）。"""
+        self.d.clip_fail(False)
+        self.open_posts()
+        if state != 'none':
+            self.stale_write(p)
+            if state == 'expired':
+                self.d.clip_fail(True)
+                self.d.advance(11 * 60000)
+                self.d.win_focus()
+            if state == 'cleared':
+                self.d.win_focus()
+        self.d.clip_fail(True)
+
+    def shown(self):
+        """畫面上 (i) 的樣子。"""
+        w = self.warns()
+        if not w:
+            return 'none'
+        if w == [self.MAYBE_OLD]:
+            return 'old'
+        return 'cleared' if len(w) == 1 and ('已清掉' in w[0] or '已換成提示文字' in w[0]) else repr(w)
+
+    def state_now(self):
+        """目前狀態（會叫醒一次補寫來分辨待補寫與過期，所以放在每格最後）。"""
+        seen = self.shown()
+        self.d.clip_fail(False)
+        self.d.clip_set('（記號）')
+        self.d.win_focus()
+        wrote = self.d.clip_get() != '（記號）'
+        if seen == 'old':
+            return 'pending' if wrote else 'expired'
+        return seen + ('（又寫了剪貼簿）' if wrote else '')
+
+    def probe_warn_table(self):
+        p = self.listed_post()
+        if not p:
+            return
+        cp = '[data-cp="%s"]' % p['id']
+
+        def other_and_back():
+            other = next((x for x in self.server_on() if x['id'] != p['id']), None)
+            self.open_row(p['id'])
+            if other:
+                self.open_row(other['id'])
+                self.open_row(p['id'])
+            self.close_panel()
+
+        def refetch():
+            self.open_row(p['id'])
+            self.toggle_pin(p)
+            self.close_panel()
+
+        def rerender():
+            self.d.click('[data-af="off"]')
+            self.d.click('[data-af="on"]')
+
+        def fail_now():                      # 包商重現一：再按複製立刻被拒 → 手動複製畫面 → 返回
+            self.open_row(p['id'])
+            self.d.click(cp)
+            self.d.click('#stBack')
+            self.close_panel()
+
+        def fail_late():                     # 包商重現二：拖過 5 分鐘才被拒
+            self.open_row(p['id'])
+            self.d.clip_fail(False)
+            self.d.clip_hang(True)
+            self.d.click(cp)
+            self.d.advance(6 * 60000)
+            self.d.clip_reject()
+            self.d.clip_hang(False)
+            self.d.clip_fail(True)
+            self.close_panel()
+
+        def slow(dismiss):                   # 超過 10 秒的提示不能蓋掉警告；按提示的「知道了」不影響警告與補寫
+            def run():
+                self.open_row(p['id'])
+                self.d.clip_fail(False)
+                self.d.clip_hang(True)
+                self.d.click(cp)
+                self.d.advance(11000)
+                self.d.clip_fail(True)
+                self.eq('還沒完成的提示另放一格', self.notes(), [SLOW_NOTE])
+                before = self.warns()
+                if dismiss:
+                    self.d.click('.copy-note button')
+                    self.eq('按提示的知道了：只收提示', [self.notes(), self.warns()], [[], before])
+                self.close_panel()
+                self.eq('那次複製還沒結果：警告原樣', self.warns(), before)
+                self.d.clip_reject()                 # 最後才被拒（面板已關，不會走手動畫面）
+                self.d.clip_hang(False)
+                self.eq('那次複製沒成：提示收掉', self.notes(), [])
+            return run
+
+        same = dict((s, s) for s in self.STATES)
+        for label, event in (('切到別則再回來', other_and_back), ('清單重抓', refetch), ('切分類重畫', rerender), ('面板開了又關', lambda: (self.open_row(p['id']), self.close_panel())),
+                             ('再按複製立刻被拒', fail_now), ('再按複製拖過 5 分鐘才被拒', fail_late), ('再按複製還沒結果（超過 10 秒）', slow(False)), ('按掉還沒完成的提示', slow(True))):
+            for state in self.STATES:
+                self.to_state(p, state)
+                event()
+                self.eq('狀態表｜%s × %s' % (label, state), self.state_now(), same[state])
+
+        def stale_again():
+            self.stale_write(p)
+            self.d.clip_fail(True)
+
+        def confirmed():
+            self.open_row(p['id'])
+            self.d.clip_fail(False)
+            self.eq('狀態表｜之後一次複製成功：拿到新名單', self.copy_now(p)[:1], '「')
+
+        def rewrite_ok():
+            self.d.clip_fail(False)
+            self.d.win_focus()
+
+        def rewrite_refused():
+            self.d.win_focus()
+            self.d.visible()
+
+        def overdue():
+            self.d.advance(11 * 60000)
+            self.d.win_focus()
+
+        def dismiss():
+            if self.warns():
+                self.d.click('.copy-warn button')
+
+        def manual(wait, collapsed=False):
+            def run():
+                self.open_row(p['id'])
+                self.d.click(cp)                        # 寫不進去 → 手動複製畫面
+                if wait:
+                    self.d.wall(wait)
+                self.d.copy_event(collapsed)
+            return run
+
+        table = (
+            ('名單寫進去了但已不能用', stale_again, {'none': 'pending', 'pending': 'pending', 'expired': 'pending', 'cleared': 'pending'}),
+            ('之後一次複製成功', confirmed, dict((s, 'none') for s in self.STATES)),
+            ('手動複製畫面按出新名單', manual(0), dict((s, 'none') for s in self.STATES)),
+            ('手動複製畫面沒選到字就按複製', manual(0, True), same),
+            ('手動複製畫面到期後按複製', manual(6 * 60000), {'none': 'none', 'pending': 'cleared', 'expired': 'cleared', 'cleared': 'cleared'}),
+            ('補寫成功', rewrite_ok, {'none': 'none', 'pending': 'cleared', 'expired': 'expired', 'cleared': 'cleared'}),
+            ('補寫被拒', rewrite_refused, same),
+            ('改寫失敗超過 10 分鐘', overdue, {'none': 'none', 'pending': 'expired', 'expired': 'expired', 'cleared': 'cleared'}),
+            ('按「知道了」', dismiss, dict((s, 'none') for s in self.STATES)))
+        for label, event, want in table:
+            for state in self.STATES:
+                self.to_state(p, state)
+                event()
+                self.eq('狀態表｜%s × %s' % (label, state), self.state_now(), want[state])
+        self.d.clip_fail(False)
+
     def probe_proto_ext(self):
         """副檔名是物件原型鍵：照「只接受 Word／PDF／Excel」擋下，不送上傳。"""
         self.files_tmp()
@@ -1846,6 +2017,9 @@ class Flow(object):
     def warns(self):
         return self.d.texts('.copy-warn span')
 
+    def notes(self):
+        return self.d.texts('.copy-note span')
+
     def probe_copy_left(self):
         """剪貼簿晚成功時名單已不能用（太舊、人走了、關面板、清單換了）：改寫成提示文字、警告不自己消失。"""
         def leave_other(p):
@@ -1907,11 +2081,11 @@ class Flow(object):
         self.d.clip_hang(True)
         self.d.click(cp)
         self.d.advance(9000)
-        self.eq('9 秒：還不提示', self.warns(), [])
+        self.eq('9 秒：還不提示', self.notes(), [])
         self.d.advance(2000)
-        self.eq('超過 10 秒：講明還沒完成', ['複製還沒完成' in ''.join(self.warns())], [True])
+        self.eq('超過 10 秒：講明還沒完成（另一格，不佔警告）', [self.notes(), self.warns()], [[SLOW_NOTE], []])
         self.d.clip_accept()
-        self.eq('之後成功且名單仍可用：已複製、警告收掉', [self.toasts()[-1:], self.warns(), self.d.clip_get()], [['已複製，可以貼到 LINE 群組'], [], want])
+        self.eq('之後成功且名單仍可用：已複製、提示收掉', [self.toasts()[-1:], self.notes() + self.warns(), self.d.clip_get()], [['已複製，可以貼到 LINE 群組'], [], want])
         self.d.click(cp)
         self.d.advance(11000)
         self.d.advance(301000)
@@ -2523,7 +2697,7 @@ class Flow(object):
             # 這幾項拿測試端的應有狀態比對名單，要排在會改伺服器資料的項目前面
             at = todo.index(self.probe_bad_upload) + 1
             todo[at:at] = [self.probe_copy_clock, self.probe_copy_left, self.probe_copy_slow, self.probe_manual_expire, self.probe_fuzz_rows,
-                           self.probe_slow_receipts, self.probe_spoil_retry, self.probe_spoil_expiry, self.probe_proto_ext]
+                           self.probe_slow_receipts, self.probe_spoil_retry, self.probe_spoil_expiry, self.probe_warn_table, self.probe_proto_ext]
             todo += [self.probe_render_state, self.probe_proto_keys]     # proto_keys 會換掉整組資料，放最後
         for fn in todo:
             try:
