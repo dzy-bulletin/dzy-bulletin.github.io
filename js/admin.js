@@ -26,9 +26,11 @@ var Admin = (function () {
   // 紀錄也放 sessionStorage：管理系統切「公告／公告管理／新增公告」是整頁重載。送出當下就寫、拿到確定結果才清。
   // 只存那次送出的快照（標題、內文、附件編號與檔名）與送出者；存不了或內容壞掉就只靠記憶體
   var LOST_KEY = 'dzyb_lost';
-  // 送出者＝這次登入的管理憑證末段（前端拿不到帳號；重新登入就換一個，嵌在管理系統裡每次重載都會重新登入）。
-  // 不是同一次登入送的，認不出是不是同一人，一律不拿現在的憑證幫他重送
-  function who(){ return String(UI.store.get('atoken') || '').slice(-24); }
+  // 送出者（前端拿不到帳號）：認不出是不是同一次登入的，一律不拿現在的憑證幫他重送。
+  // 嵌在管理系統裡每次重載都換憑證，改認「同一個框」：切分頁只換網址、框的 window.name 留著，登出管理系統框就移掉。
+  // 獨立網址、或名字寫不進去時認管理憑證末段（重新登入就換一個）
+  function frameId() { try { if (!/^dzyb-[a-z0-9]{12,}$/.test(window.name)) window.name = 'dzyb-' + newReqId(); return window.name; } catch (e) { return ''; } }
+  function who(){ var t = String(UI.store.get('atoken') || '').slice(-24); return a.embed ? (frameId() || t) : t; }
   function readStore() {
     try {
       var list = JSON.parse(sessionStorage.getItem(LOST_KEY) || '[]');
@@ -105,7 +107,8 @@ var Admin = (function () {
     var units = function (p) { return unitText({ units: L.normUnits(p.units) }); };
     var date = function (v) { return v ? L.fmtMD(v) : '不自動下架'; };
     if (String(x.title).trim() !== String(cur.title).trim()) out.push('標題：目前「' + cur.title + '」，那次「' + String(x.title).trim() + '」');
-    if (String(x.body || '').trim() !== String(cur.body || '').trim()) out.push('內容文字不同');
+    var b1 = String(x.body || ''), b0 = String(cur.body || '');           // 後端照原樣存內文：空白不同也算不同
+    if (b1 !== b0) out.push(b1.trim() === b0.trim() ? '內容文字不同（只差頭尾空白）' : '內容文字不同');
     if (units(x) !== units(cur)) out.push('顯示單位：目前 ' + units(cur) + '，那次 ' + units(x));
     if (x.publishOn !== cur.publishOn) out.push('上架日：目前 ' + L.fmtMD(cur.publishOn) + '，那次 ' + L.fmtMD(x.publishOn));
     if ((x.expiresOn || '') !== (cur.expiresOn || '')) out.push('到期日：目前 ' + date(cur.expiresOn) + '，那次 ' + date(x.expiresOn));

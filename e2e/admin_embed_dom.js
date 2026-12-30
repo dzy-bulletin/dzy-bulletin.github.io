@@ -186,6 +186,7 @@ function newPage(view, ticket, carry) {
     }
   };
   ctx.window = ctx;
+  ctx.name = carry ? carry.name : '';       // window.name：同一個框重載會留著，框重建（newFrame）就沒了
   vm.createContext(ctx);
   // 撥快時間（op advance）：只影響這個分頁裡的 Date.now
   vm.runInContext('(function () { var n = Date.now; window.__skew = 0; Date.now = function () { return n() + window.__skew; }; })()', ctx);
@@ -225,7 +226,7 @@ function find(sel, nth) {
 
 async function handle(c) {
   if (c.op === 'open') newPage(c.view, c.ticket);
-  else if (c.op === 'reload') newPage(c.view, c.ticket, { session: S.session, late: S.late, mono: S.mono, skew: S.ctx.__skew });
+  else if (c.op === 'reload') newPage(c.view, c.ticket, { session: S.session, late: S.late, mono: S.mono, skew: S.ctx.__skew, name: c.newFrame ? '' : S.ctx.name });
   else if (c.op === 'token') vm.runInContext('UI.store.set("atoken", ' + JSON.stringify(c.value) + ')', S.ctx);
   else if (c.op === 'storageBreak') S.session.broken = c.on;
   else if (c.op === 'storageSet') S.session.m.set('dzyb_lost', c.text);

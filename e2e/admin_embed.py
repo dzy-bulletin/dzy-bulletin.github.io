@@ -123,8 +123,8 @@ class DomDriver(object):
     def hold(self, action, reply=False, fail=False, code=None, lost=False, late=False):
         self.cmd(op='hold', action=action, reply=reply, fail=fail, code=code, lost=lost, late=late)
 
-    # 整頁重載：新的分頁實例、同一個 sessionStorage
-    def reload(self, view, ticket): self.cmd(op='reload', view=view, ticket=ticket)
+    # 整頁重載：新的分頁實例、同一個 sessionStorage；預設同一個框（window.name 留著），new_frame＝框重建
+    def reload(self, view, ticket, new_frame=False): self.cmd(op='reload', view=view, ticket=ticket, newFrame=new_frame)
     def storage_break(self, on): self.cmd(op='storageBreak', on=on)
     def storage_set(self, text): self.cmd(op='storageSet', text=text)
     def stored(self): return self.cmd(op='stored')

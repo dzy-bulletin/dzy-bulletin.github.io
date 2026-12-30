@@ -1181,8 +1181,8 @@ class Flow(object):
     def stored(self):
         return json.loads(self.d.stored() or '[]')
 
-    def reload_row(self, pa):
-        self.d.reload('posts', TICKET)
+    def reload_row(self, pa, new_frame=False):
+        self.d.reload('posts', TICKET, new_frame)
         self.open_row(pa['id'])
 
     def probe_stored_lifecycle(self):
@@ -1209,9 +1209,9 @@ class Flow(object):
         self.eq('原表單再按被回絕：之前那次的紀錄還在', len(self.stored()), 1)
 
     def reload_locked(self, label, pa, in_flight=False):
-        """內嵌版重載後（重新登入）：不重送、不開、不改；晚寫入落地、滿 6 分鐘後照清單開。"""
+        """內嵌版框重建（登出管理系統再進來）：不重送、不開、不改；晚寫入落地、滿 6 分鐘後照清單開。"""
         names = self.late_save(pa, release=not in_flight)
-        self.reload_row(pa)
+        self.reload_row(pa, new_frame=True)
         self.toasts()
         self.d.click('[data-ed="%s"]' % pa['id'])
         self.d.click('[data-pin="%s"]' % pa['id'])
@@ -1236,7 +1236,7 @@ class Flow(object):
         """重載後滿 6 分鐘才按置頂：置頂成功、晚寫入的附件在。"""
         pa = self.lost_target()
         names = self.late_save(pa)
-        self.reload_row(pa)
+        self.reload_row(pa, new_frame=True)
         self.d.land()
         self.d.advance(6 * 60000 + 1000)
         self.d.click('[data-pin="%s"]' % pa['id'])
@@ -1252,11 +1252,11 @@ class Flow(object):
         self.d.click('#uAll')
         self.d.hold('savePost', late=True)
         self.d.click('#fSave')
-        self.d.reload('new', TICKET)
+        self.d.reload('new', TICKET, new_frame=True)
         self.d.fill('#fTitle', t2)
         self.d.click('#uAll')
         self.d.click('#fSave')
-        self.eq('重載後換內容上架：先擋住、不送', [self.d.texts('#fErr'), self.sent('savePost')], [[OTHER_LOGIN % 6], 0])
+        self.eq('重載後換內容上架：先擋住、不送',[self.d.texts('#fErr'), self.sent('savePost')], [[OTHER_LOGIN % 6], 0])
         self.d.land()
         titles = [p['title'] for p in self.server_posts()]
         self.eq('重載後新公告晚落地：只有那一則', [len(titles), titles.count(t1), titles.count(t2)], [n0 + 1, 1, 0])
@@ -1335,9 +1335,9 @@ class Flow(object):
         self.d.click('[data-ed="%s"]' % pa['id'])
         self.eq('換人登入滿 6 分鐘：照清單開表單、沒重送', [len(self.d.texts('#fTitle')), self.sent('savePost'), self.stored()], [1, 0, []])
 
-        # 同一頁中途換了登入（另一個分頁登入覆蓋了憑證）：也一樣
+        # 獨立版同一頁中途換了登入（另一個分頁登入覆蓋了憑證）：也一樣
         pa = self.lost_target()
-        self.late_save(pa)
+        self.standalone_late(self.admin_token(), pa)
         self.d.click('#fCancel')
         self.d.set_token(self.admin_token())
         n0 = self.sent('savePost')
@@ -1347,14 +1347,67 @@ class Flow(object):
 
         # 確認框開著時才換登入：按確認也不送
         pa = self.lost_target()
-        self.late_save(pa)
+        self.standalone_late(self.admin_token(), pa)
         self.d.click('#fCancel')
         self.d.click('[data-ed="%s"]' % pa['id'])
         self.d.set_token(self.admin_token())
         n0 = self.sent('savePost')
         self.toasts()
         self.answer()
-        self.eq('確認框開著時換登入：按確認也不送', [self.sent('savePost') - n0, self.obs()['kind'], self.toasts()], [0, 'posts', [OTHER_LOGIN % 6]])
+        self.eq('確認框開著時換登入：按確認也不送', [self.sent('savePost') - n0, len(self.d.texts('#fTitle')), self.toasts()], [0, 0, [OTHER_LOGIN % 6]])
+
+    def probe_same_frame_reload(self):
+        """內嵌版切分頁重載（同一個框、憑證換新）：跳確認框，按確認才重送。"""
+        pa = self.lost_target()
+        ed = '[data-ed="%s"]' % pa['id']
+        names = self.late_save(pa, release=False)          # 帶附件、還在「儲存中…」就切分頁
+        self.reload_row(pa)
+        self.d.click(ed)
+        self.eq('同框重載後按編輯：先問、還沒送', [len(self.d.texts('.ask-box')), self.sent('savePost')], [1, 0])
+        self.answer()
+        self.eq('同框確認後：只重送一次、開表單、附件在', [self.sent('savePost'), self.obs().get('form', {}).get('files'), self.server_files(pa['id']), self.stored()],
+                [1, names, names, []])
+        self.d.land()
+        self.eq('同框確認後原請求晚落地：附件沒變', self.server_files(pa['id']), names)
+
+        pa = self.lost_target()
+        names = self.late_save(pa)
+        self.reload_row(pa)
+        self.d.click('[data-pin="%s"]' % pa['id'])
+        self.answer()
+        self.d.land()
+        self.eq('同框重載後置頂：確認後置頂、晚落地沒蓋回、附件在', [self.post_by_id(pa['id'])['pinned'], self.server_files(pa['id'])], [not pa['pinned'], names])
+
+        n0 = len(self.server_posts())
+        t1, t2 = '同框新公告一 %d' % self.seed, '同框新公告二 %d' % self.seed
+        self.d.open('new', TICKET)
+        self.d.fill('#fTitle', t1)
+        self.d.click('#uAll')
+        self.d.hold('savePost', late=True)
+        self.d.click('#fSave')
+        self.d.reload('new', TICKET)
+        self.d.fill('#fTitle', t2)
+        self.d.click('#uAll')
+        self.d.click('#fSave')
+        self.answer()
+        self.d.land()
+        titles = [p['title'] for p in self.server_posts()]
+        self.eq('同框重載後的新公告：確認後只有那一則', [len(titles), titles.count(t1), titles.count(t2), self.d.texts('#fErr')], [n0 + 1, 1, 0, [NEW_CONFIRMED]])
+
+    def probe_ask_body_space(self):
+        """內文只差頭尾空白：後端照原樣寫入，確認框不能說和清單相同。"""
+        pa = self.lost_target()
+        self.open_posts()
+        self.edit_row(pa)
+        self.d.fill('#fBody', str(pa.get('body') or '') + '\n  ')
+        self.d.hold('savePost', late=True)
+        self.d.click('#fSave')
+        self.d.release()
+        self.d.click('#fCancel')
+        self.d.click('[data-ed="%s"]' % pa['id'])
+        text = (self.d.texts('.ask-box') or [''])[0]
+        self.eq('內文只差空白：確認框有列出來', ['內容文字不同（只差頭尾空白）' in text, '和目前清單上的內容相同' in text], [True, False])
+        self.answer(False)
 
     def probe_decline(self):
         """選「先不要」：不重送、不開、不改，之後不再問；滿 6 分鐘照清單。"""
@@ -1513,7 +1566,7 @@ class Flow(object):
         ed = '[data-ed="%s"]' % pa['id']
         self.late_save(pa)
         self.d.wall(-10 * 60000)
-        self.reload_row(pa)
+        self.reload_row(pa, new_frame=True)
         self.toasts()
         self.d.click(ed)
         self.eq('時鐘往回調後重載：仍鎖住', [self.obs()['kind'], self.toasts()[-1:]], ['posts', [OTHER_LOGIN % 6]])
@@ -1891,7 +1944,7 @@ class Flow(object):
                      self.probe_stored_lifecycle, self.probe_reload_locked, self.probe_reload_in_flight, self.probe_reload_pin,
                      self.probe_reload_new, self.probe_reload_same_login, self.probe_other_login, self.probe_decline,
                      self.probe_ask_text, self.probe_ask_too_late, self.probe_storage_broken, self.probe_storage_junk,
-                     self.probe_reload_clock, self.probe_off_while_unsure]
+                     self.probe_reload_clock, self.probe_off_while_unsure, self.probe_same_frame_reload, self.probe_ask_body_space]
         for fn in todo:
             try:
                 fn()
