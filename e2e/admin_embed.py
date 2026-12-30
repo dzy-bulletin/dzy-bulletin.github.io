@@ -119,7 +119,14 @@ class DomDriver(object):
     def clip_fail(self, v): self.cmd(op='clipFail', on=v)
     # code＝回的錯誤碼（預設 SERVER＝結果不明）；lost＝請求照送、伺服器寫了，回應當成逾時弄丟
     def fail(self, action, code=None): self.cmd(op='fail', action=action, code=code)
-    def hold(self, action, reply=False, fail=False, code=None, lost=False): self.cmd(op='hold', action=action, reply=reply, fail=fail, code=code, lost=lost)
+    # late＝前端先拿到逾時，請求之後 land() 才送到後端（第一次晚寫入）
+    def hold(self, action, reply=False, fail=False, code=None, lost=False, late=False):
+        self.cmd(op='hold', action=action, reply=reply, fail=fail, code=code, lost=lost, late=late)
+
+    def land(self): return self.cmd(op='land')
+    def wall(self, ms): self.cmd(op='wall', ms=ms)
+    def log(self): return self.cmd(op='log')
+    def clip_accept(self): self.cmd(op='clipAccept')
     def poison(self, action, data): self.cmd(op='poison', action=action, data=data)
     def clip_hang(self, on, legacy_ok=False): self.cmd(op='clipHang', on=on, legacy=legacy_ok)
     def clip_reject(self): self.cmd(op='clipReject')

@@ -21,6 +21,12 @@ LOST_FORM = '沒有收到儲存結果，可能已經存好了。留在這一頁�
 LOST_ACT = '沒有收到結果，可能已經改好了，請看清單確認'
 STALE_FORM = '這則上一次寫入沒有收到結果，這張表單可能是舊內容。請按「取消」後重新點「編輯」'
 UNREADABLE = '讀不到這則的最新內容，先不開放編輯。請重新整理清單後再按「編輯」'
+CONFIRMED = '上一次按儲存的內容已確認存好'
+WAIT_EDIT = '這則上一次儲存的結果還沒確定，先不開放編輯。請稍後再按「編輯」'
+WAIT_ACT = '這則上一次儲存的結果還沒確定，請稍後再按一次'
+IN_FLIGHT = '這則還在儲存中，請等結果出來再按一次'
+NEW_CONFIRMED = '上一次按上架的公告已確認建立。請先到清單確認，還要再新增一則就再按一次'
+OLD_COPY = '剛才複製到的是超過 5 分鐘的舊名單，請不要貼出，再按一次複製'
 
 OBSERVE_JS = r"""(root) => {
   const txt = (e) => (e ? e.textContent : null);
@@ -934,6 +940,246 @@ class Flow(object):
         self.d.click('#fSave')
         self.eq('讀到最新再編輯：置頂狀態沒被蓋回去', self.post_by_id(pa['id'])['pinned'], pa['pinned'])
 
+    # ----- 第一次晚寫入：前端逾時了，請求還卡在後端（有附件要等分享），之後才寫 -----
+    def late_save(self, pa, release=True):
+        """開 pa（原本沒附件）、加一個附件、按儲存；前端逾時，後端還沒寫。回傳這次要寫的附件名單。"""
+        self.files_tmp()
+        self.open_posts()
+        self.edit_row(pa)
+        self.d.upload(self.pdfs[:1])
+        self.d.hold('savePost', late=True)
+        self.d.click('#fSave')
+        if release:
+            self.d.release()
+            self.toasts()
+        return [os.path.basename(self.pdfs[0])]
+
+    def sent(self, action):
+        return self.d.requests(action)
+
+    def probe_late_edit(self):
+        """取消 → 再編輯 → 晚寫入落地 → 只改標題存：附件不能被清掉。"""
+        pa = self.lost_target()
+        names = self.late_save(pa)
+        self.d.click('#fCancel')
+        self.edit_row(pa)
+        self.eq('晚寫入・再編輯：先確認上一次、表單帶到那次的附件', [self.toasts()[-1:], self.obs()['form']['files']], [[CONFIRMED], names])
+        self.d.land()
+        title = '晚寫入後改標題 %d' % self.seed
+        self.d.fill('#fTitle', title)
+        self.d.click('#fSave')
+        self.eq('晚寫入・再編輯只改標題：附件與標題都在', [self.server_files(pa['id']), self.post_by_id(pa['id'])['title']], [names, title])
+
+    def probe_late_second_first(self):
+        """第二次先存、第一次晚落地：標題不能被蓋回去。"""
+        pa = self.lost_target()
+        names = self.late_save(pa)
+        self.d.click('#fCancel')
+        self.edit_row(pa)
+        title = '第二次先存 %d' % self.seed
+        self.d.fill('#fTitle', title)
+        self.d.click('#fSave')
+        self.d.land()
+        self.eq('第二次先存、第一次晚落地：標題是第二次的、附件在', [self.post_by_id(pa['id'])['title'], self.server_files(pa['id'])], [title, names])
+
+    def probe_late_remove(self):
+        """留在原表單拿掉附件再按：附件不能被晚到的第一次加回去。"""
+        pa = self.lost_target()
+        self.late_save(pa)
+        self.d.click('[data-rmf="0"]')
+        self.d.click('#fSave')
+        self.eq('原表單拿掉附件再按：提示已儲存', self.toasts()[-1:], ['已儲存'])
+        self.d.land()
+        self.eq('原表單拿掉附件再按：第一次晚落地也沒把附件加回去', self.server_files(pa['id']), [])
+
+    def probe_late_new(self):
+        """新增公告改了內容再按：只能有一則、內容是第二次的。"""
+        n0 = len(self.server_posts())
+        t1, t2 = '晚寫入新公告一 %d' % self.seed, '晚寫入新公告二 %d' % self.seed
+        self.d.open('new', TICKET)
+        self.d.fill('#fTitle', t1)
+        self.d.click('#uAll')
+        self.d.hold('savePost', late=True)
+        self.d.click('#fSave')
+        self.d.release()
+        self.toasts()
+        self.d.fill('#fTitle', t2)
+        self.d.click('#fSave')
+        self.d.land()
+        titles = [p['title'] for p in self.server_posts()]
+        self.eq('新公告改內容再按、第一次晚落地：只多一則、是第二次的內容',
+                [len(titles), titles.count(t1), titles.count(t2), self.toasts()[-1:]], [n0 + 1, 0, 1, ['已上架']])
+
+    def probe_late_new_other(self):
+        """獨立版：新公告結果不明後換一張新表單重打，先把上一次確認下來、停一次，不會默默建兩則。"""
+        n0 = len(self.server_posts())
+        t1, t2 = '換表單新公告一 %d' % self.seed, '換表單新公告二 %d' % self.seed
+        self.d.open('standalone', self.admin_token())
+        self.d.click('[data-at="new"]')
+        self.d.fill('#fTitle', t1)
+        self.d.click('#uAll')
+        self.d.hold('savePost', late=True)
+        self.d.click('#fSave')
+        self.d.release()
+        self.d.click('[data-at="posts"]')
+        self.d.click('[data-at="new"]')
+        self.d.fill('#fTitle', t2)
+        self.d.click('#uAll')
+        self.d.click('#fSave')
+        self.d.land()
+        titles = [p['title'] for p in self.server_posts()]
+        self.eq('換表單重打：先停下、講明上一則已建立', [len(titles), titles.count(t1), titles.count(t2), self.d.texts('#fErr')], [n0 + 1, 1, 0, [NEW_CONFIRMED]])
+        self.d.click('#fSave')
+        titles = [p['title'] for p in self.server_posts()]
+        self.eq('換表單重打：看過之後再按一次才新增', [len(titles), titles.count(t2)], [n0 + 2, 1])
+
+    def probe_late_new_expired(self):
+        """新公告等超過 6 分鐘才再按（內容改過）：沿用同一個冪等鍵，那次若已寫入就改那一則、不建第二則。"""
+        n0 = len(self.server_posts())
+        t1, t2 = '超時新公告一 %d' % self.seed, '超時新公告二 %d' % self.seed
+        self.d.open('new', TICKET)
+        self.d.fill('#fTitle', t1)
+        self.d.click('#uAll')
+        self.d.hold('savePost', late=True)
+        self.d.click('#fSave')
+        self.d.release()
+        self.d.land()
+        self.d.advance(6 * 60000 + 1000)
+        self.d.fill('#fTitle', t2)
+        self.d.click('#fSave')
+        titles = [p['title'] for p in self.server_posts()]
+        self.eq('超時後改內容再按：只有一則、是新內容', [len(titles), titles.count(t1), titles.count(t2)], [n0 + 1, 0, 1])
+
+    def pin_word(self, p):
+        return '已取消置頂' if p['pinned'] else '已置頂'
+
+    def probe_late_pin(self):
+        """取消 → 按置頂：置頂不能被晚到的第一次蓋掉。"""
+        pa = self.lost_target()
+        names = self.late_save(pa)
+        self.d.click('#fCancel')
+        self.d.click('[data-pin="%s"]' % pa['id'])
+        self.eq('晚寫入・按置頂：先確認上一次再置頂', self.toasts()[-1:], [CONFIRMED + '；' + self.pin_word(pa)])
+        self.d.land()
+        self.eq('晚寫入・按置頂：第一次晚落地沒把置頂蓋回去', [self.post_by_id(pa['id'])['pinned'], self.server_files(pa['id'])], [not pa['pinned'], names])
+
+    def probe_pin_while_saving(self):
+        """儲存還在送就取消、按置頂：先擋下；結果出來（或不明）之後再按才送。"""
+        pa = self.lost_target()
+        pin = '[data-pin="%s"]' % pa['id']
+        names = self.late_save(pa, release=False)
+        self.d.click('#fCancel')
+        n0 = self.sent('setPinned')
+        self.d.click(pin)
+        self.eq('儲存還在送・按置頂：不送、有提示', [self.sent('setPinned') - n0, self.toasts()[-1:]], [0, [IN_FLIGHT]])
+        self.d.release()
+        self.toasts()
+        self.d.click(pin)
+        self.d.land()
+        self.eq('結果不明後按置頂：置頂成功、附件在', [self.post_by_id(pa['id'])['pinned'], self.server_files(pa['id'])], [not pa['pinned'], names])
+
+    def probe_late_unreachable(self):
+        """後端不通：不開、不改；恢復後再按就開。"""
+        pa = self.lost_target()
+        ed, pin = '[data-ed="%s"]' % pa['id'], '[data-pin="%s"]' % pa['id']
+        names = self.late_save(pa)
+        self.d.click('#fCancel')
+        self.d.fail('savePost')
+        self.d.click(ed)
+        self.eq('後端不通・按編輯：不開、有提示', [self.obs()['kind'], self.toasts()[-1:]], ['posts', [WAIT_EDIT]])
+        n0 = self.sent('setPinned')
+        self.d.click(pin)
+        self.eq('後端不通・按置頂：不送、有提示', [self.sent('setPinned') - n0, self.toasts()[-1:]], [0, [WAIT_ACT]])
+        self.d.fail(None)
+        self.d.click(ed)
+        self.eq('後端恢復・再按編輯：開、附件在', self.obs()['form']['files'], names)
+
+    def probe_late_refused(self):
+        """重送一直被回絕：超過 6 分鐘改看清單並開放；手機時鐘被往後調不算。"""
+        pa = self.lost_target()
+        ed = '[data-ed="%s"]' % pa['id']
+        self.late_save(pa)
+        self.d.click('#fCancel')
+        self.d.fail('savePost', code='BAD_REQ')
+        self.d.click(ed)
+        self.d.wall(10 * 60000)
+        self.d.click(ed)
+        self.eq('重送被回絕、只有手機時鐘跳了 10 分鐘：仍不開', self.obs()['kind'], 'posts')
+        self.d.advance(5 * 60000)
+        self.d.click(ed)
+        self.eq('重送被回絕、實際過了 5 分鐘：仍不開', self.obs()['kind'], 'posts')
+        self.d.advance(61000)
+        self.toasts()
+        n0 = self.sent('savePost')
+        self.d.click(ed)
+        self.eq('超過 6 分鐘：不再重送、讀清單後開表單', [self.sent('savePost') - n0, self.obs()['kind'], self.obs()['form']['files']], [0, 'form', []])
+
+    def probe_late_settle_unknown(self):
+        """重送自己也沒收到結果：從那次重送重新起算。"""
+        pa = self.lost_target()
+        ed = '[data-ed="%s"]' % pa['id']
+        self.late_save(pa)
+        self.d.click('#fCancel')
+        self.d.fail('savePost')
+        self.d.advance(5 * 60000)
+        self.d.click(ed)
+        self.d.advance(5 * 60000)
+        n0 = self.sent('savePost')
+        self.d.click(ed)
+        self.eq('重送不明後 5 分鐘：還是先重送、不開', [self.sent('savePost') - n0, self.obs()['kind']], [1, 'posts'])
+        self.d.advance(6 * 60000 + 1000)
+        self.d.click(ed)
+        self.eq('重送不明後超過 6 分鐘：開表單', self.obs()['kind'], 'form')
+
+    def probe_late_double_click(self):
+        """確認上一次的途中連點、又按置頂：只重送一次，置頂先擋下。"""
+        pa = self.lost_target()
+        ed, pin = '[data-ed="%s"]' % pa['id'], '[data-pin="%s"]' % pa['id']
+        names = self.late_save(pa)
+        self.d.click('#fCancel')
+        self.d.hold('savePost')
+        n0, p0 = self.sent('savePost'), self.sent('setPinned')
+        self.d.click(ed)
+        self.d.force(ed)
+        self.d.click(pin)
+        self.eq('確認途中連點：只重送一次、置頂不送', [self.sent('savePost') - n0, self.sent('setPinned') - p0, self.toasts()[-1:]], [1, 0, [WAIT_ACT]])
+        self.d.release()
+        self.eq('確認完：開表單、附件在', self.obs()['form']['files'], names)
+
+    def probe_request_order(self):
+        """沒有結果不明時，編輯儲存、置頂、下架送的請求跟以前一樣，一個不多。"""
+        pa = self.lost_target()
+        self.open_posts()
+        self.open_row(pa['id'])
+        n0 = len(self.d.log())
+        self.d.click('[data-ed="%s"]' % pa['id'])
+        self.d.fill('#fTitle', '請求順序 %d' % self.seed)
+        self.d.click('#fSave')
+        self.open_row(pa['id'])
+        self.d.click('[data-pin="%s"]' % pa['id'])
+        self.d.click('[data-off="%s"]' % pa['id'])
+        self.eq('正常編輯、置頂、下架的請求順序', self.d.log()[n0:],
+                ['savePost', 'adminData', 'receipts', 'setPinned', 'adminData', 'receipts', 'setPublished', 'adminData'])
+
+    def probe_copy_late_ok(self):
+        """剪貼簿拖過 5 分鐘才成功：不能說已複製。"""
+        p, who = self.unsigned_post()
+        cp = '[data-cp="%s"]' % p['id']
+        self.open_posts()
+        self.open_row(p['id'])
+        self.d.clip_hang(True)
+        self.d.click(cp)
+        self.d.advance(60000)
+        self.d.clip_accept()
+        self.eq('剪貼簿 1 分鐘後成功：照常提示已複製', self.toasts()[-1:], ['已複製，可以貼到 LINE 群組'])
+        self.d.click(cp)
+        self.sign(p, who)
+        self.d.advance(301000)
+        self.d.clip_accept()
+        self.eq('剪貼簿拖過 5 分鐘才成功：提示是舊名單', self.toasts()[-1:], [OLD_COPY])
+        self.d.clip_hang(False)
+        self.check_latest('剪貼簿晚成功重讀後', p)
+
     def probe_copy_async(self):
         """剪貼簿卡很久才失敗：走退路前再查一次時效與回條是不是同一份。"""
         old_note, fail_note = ['名單超過 5 分鐘，已重新讀取，請再按一次複製'], ['剛才沒有複製成功，請再按一次複製']
@@ -1253,11 +1499,15 @@ class Flow(object):
                 self.probe_double_save_edit, self.probe_reload_fail, self.probe_reload_fail_new]
         if self.d.standalone:          # 獨立網址、故意餵壞資料、弄丟回應、剪貼簿卡住的只跑假 DOM
             todo.insert(todo.index(self.probe_copy_stale) + 1, self.probe_copy_async)
+            todo.insert(todo.index(self.probe_copy_async) + 1, self.probe_copy_late_ok)
             todo += [self.probe_standalone, self.probe_standalone_reopen, self.probe_standalone_tab_back,
                      self.probe_standalone_saving_redraw, self.probe_standalone_reload_while_typing, self.probe_stale_form,
                      self.probe_standalone_edit_reload_fail, self.probe_bad_list, self.probe_bad_save_reply,
                      self.probe_bad_receipts, self.probe_bad_upload, self.probe_lost_reedit, self.probe_lost_unreadable,
-                     self.probe_lost_resend, self.probe_lost_new, self.probe_lost_reopened, self.probe_lost_pin]
+                     self.probe_lost_resend, self.probe_lost_new, self.probe_lost_reopened, self.probe_lost_pin,
+                     self.probe_late_edit, self.probe_late_second_first, self.probe_late_remove, self.probe_late_new,
+                     self.probe_late_new_other, self.probe_late_new_expired, self.probe_late_pin, self.probe_pin_while_saving, self.probe_late_unreachable,
+                     self.probe_late_refused, self.probe_late_settle_unknown, self.probe_late_double_click, self.probe_request_order]
         for fn in todo:
             try:
                 fn()

@@ -3,7 +3,7 @@
 var Admin = (function () {
   var L = DZYB, esc = UI.esc;
   var a = { tab: 'posts', filter: 'on', data: null, expand: null, receipts: {}, rxBusy: {}, rxErr: {}, rxAt: {}, rxSeq: 0, loadSeq: 0, saving: false, edit: null, draft: null, up: null, files: [], upMsg: '', dirty: false, sync: null,
-    unsure: {}, seen: 0, reading: false };
+    unsure: {}, seen: 0, reading: {}, lost: {}, lostNew: null, pend: null, savingId: '' };
 
   // 後端明確回絕＝確定沒有寫進去。其他失敗（逾時、斷線、回應讀不懂、SERVER）都算「結果不明」
   var REFUSED = { AUTH: 1, BAD_REQ: 1, BAD_TYPE: 1, TOO_BIG: 1, NOT_FOUND: 1, FORBIDDEN: 1, BUSY: 1, MOVED: 1, BRIDGE: 1, BRIDGE_TIMEOUT: 1 };
@@ -15,6 +15,35 @@ var Admin = (function () {
   }
   function goodData(d) { return !!d && str(d.today) && Array.isArray(d.posts) && d.posts.every(goodPost); }
   function goodRows(d) { return !!d && Array.isArray(d.rows) && d.rows.every(Boolean); }
+
+  // 結果不明的那次儲存 rec＝{ post: 送出時的快照, reqId, at }。後端對同一個 reqId 冪等（gas/Service.js savePost）：
+  // 已寫入→回現況、不重寫；還沒寫入→這次寫，原請求晚到時指紋相同、不再寫。所以同鍵同內容重送回 ok＝確定了，之後不會被那次蓋回去
+  var SETTLE_MS = 6 * 60000;   // 前端逾時 120 秒＋後端最長處理（橋接 90 秒×2）都過了：那次請求不是已寫入，就是不會再來
+  // 計時用單調時鐘：手機校時、手動改時間不會讓等待提早結束或永遠不結束
+  function ticks() { return typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now(); }
+  function newReqId() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 10); }
+  function clearRec(rec) {
+    if (rec.post.id && a.lost[rec.post.id] === rec) delete a.lost[rec.post.id];
+    if (a.lostNew === rec) a.lostNew = null;
+    if (a.pend === rec) a.pend = null;
+  }
+  // 把那次送出的內容確認下來。ok 且有 data＝後端回了；ok 沒有 data＝等超過上限、之後改看清單；不 ok＝還沒確定，什麼都不要改
+  function settle(rec) {
+    if (!rec) return Promise.resolve({ ok: true });
+    if (rec.busy) return rec.busy;                          // 重送還在路上（連點、編輯後馬上按置頂）：等同一個結果
+    if (ticks() - rec.at > SETTLE_MS) { clearRec(rec); return Promise.resolve({ ok: true }); }
+    var t = ticks();
+    rec.busy = API.admin('savePost', { post: rec.post, reqId: rec.reqId }).then(function (r) {
+      rec.busy = null;
+      if (r.ok && !(r.data && goodPost(r.data.post))) r = { ok: false, code: 'BAD_DATA' };
+      if (r.ok) {
+        clearRec(rec); a.dirty = true;
+        if (a.data) a.data.posts.forEach(function (x) { if (x.id === r.data.post.id) Object.assign(x, r.data.post); });
+      } else if (!REFUSED[r.code]) rec.at = t;              // 這次重送自己也可能晚寫入：從它送出時重新起算
+      return r;
+    });
+    return rec.busy;
+  }
 
   // 回條作廢。rxBusy 記的是「在等哪一號請求」，清掉或換號後，舊請求回來對不上就不收
   function dropReceipts() { a.receipts = {}; a.rxBusy = {}; a.rxErr = {}; }
@@ -275,9 +304,9 @@ var Admin = (function () {
     a.draft = p ? { title: p.title, body: p.body, units: p.units.slice(), publishOn: p.publishOn, expiresOn: p.expiresOn || '', pinned: !!p.pinned }
       : { title: '', body: '', units: [], publishOn: a.data.today, expiresOn: '', pinned: false };
     a.files = p ? p.files.slice() : []; a.upMsg = ''; a.tab = 'new';
-    a.seen = p ? a.unsure[p.id] || 0 : 0;   // 開這張表單時，這則有過幾次結果不明的寫入
+    a.pend = null; a.seen = p ? a.unsure[p.id] || 0 : 0;   // pend＝這張表單送過、還沒確定的那次；seen＝開表單時這則有過幾次結果不明的寫入
     a.up = { n: 0 };   // 這份草稿還有幾批附件在上傳；跟著草稿換新，舊草稿的上傳回來也扣不到這裡
-    a.reqId = Date.now().toString(36) + Math.random().toString(36).slice(2, 10);   // 冪等鍵綁這份草稿：換草稿就換新
+    a.reqId = newReqId();                                                          // 冪等鍵綁這份草稿：換草稿就換新
   }
   function formHTML() {
     if (!a.draft) startEdit(null);
@@ -369,10 +398,10 @@ var Admin = (function () {
       // 表單開著的時候，這則才傳回「結果不明」：表單內容可能比後端舊，不送
       if (a.edit && (a.unsure[a.edit] || 0) !== a.seen) { q('fErr').textContent = '這則上一次寫入沒有收到結果，這張表單可能是舊內容。請按「取消」後重新點「編輯」'; return; }
       if (a.up.n) { q('fErr').textContent = '附件還在上傳，傳完再按一次'; return; }
-      var post = Object.assign({ id: a.edit || undefined, files: a.files }, d);
+      var post = Object.assign({ id: a.edit || undefined, files: a.files.slice() }, d);
       var bad = L.postProblem(post); if (bad) { q('fErr').textContent = bad; return; }
-      a.saving = true;
-      var done = UI.busy(q('fSave'), '儲存中…'), wasEdit = !!post.id;
+      a.saving = true; a.savingId = post.id || '';
+      var done = UI.busy(q('fSave'), '儲存中…'), wasEdit = !!post.id, rid = a.reqId;
       lockFiles(true);
       var finish = function () {
         done(); a.saving = false;
@@ -380,13 +409,21 @@ var Admin = (function () {
         if (b) { b.disabled = false; b.textContent = a.edit ? '儲存修改' : '上架公告'; }
         lockFiles(false);
       };
-      API.admin('savePost', { post: post, reqId: a.reqId }).then(function (r) {
+      var send = function () {
+      var t0 = ticks(), snap = JSON.parse(JSON.stringify(post));   // 重送要逐字相同：送出當下留快照
+      API.admin('savePost', { post: post, reqId: rid }).then(function (r) {
+        a.savingId = '';   // 回應到了（不論成敗）：之後只剩重抓清單，不用再擋置頂／上下架
         if (r.ok && !(r.data && goodPost(r.data.post))) r = { ok: false, code: 'BAD_DATA' };
         if (!r.ok) {
           var lost = !REFUSED[r.code];
+          if (lost) {
+            var rec = { post: snap, reqId: rid, at: t0 };
+            if (post.id) a.lost[post.id] = rec; else a.lostNew = rec;
+            if (a.draft === d) a.pend = rec;
+          }
           if (lost && post.id) {
             a.unsure[post.id] = (a.unsure[post.id] || 0) + 1;
-            if (a.draft === d) a.seen = a.unsure[post.id];   // 原表單再按一次是安全的：同一份內容、同一個 reqId
+            if (a.draft === d) a.seen = a.unsure[post.id];   // 原表單再按一次是安全的：內容沒改就是同一份、同一個 reqId
           }
           finish();
           if (r.code !== 'AUTH') {
@@ -397,6 +434,7 @@ var Admin = (function () {
           if (lost) { a.dirty = true; refresh(); }
           return;
         }
+        [a.lost[r.data.post.id], a.lostNew, a.pend].forEach(function (rec) { if (rec && rec.reqId === rid) clearRec(rec); });
         // 先把存好的內容（含附件）寫回手上的清單：清單重抓失敗時，再點「編輯」帶到的也不會是舊附件
         if (a.data) a.data.posts.forEach(function (x) { if (x.id === r.data.post.id) Object.assign(x, r.data.post); });
         var st = r.data.post.status.state;
@@ -419,6 +457,22 @@ var Admin = (function () {
           }
         }, function (e) { finish(); console.error(e); });      // 畫清單時出錯也要解鎖，否則之後都存不了
       });
+      };
+      // 結果還沒確定的那次：這張表單自己的；新公告換了一張表單重打時，是上一張的
+      var pend = a.pend || (!post.id && a.lostNew) || null, own = pend === a.pend;
+      if (!pend || (own && JSON.stringify(pend.post) === JSON.stringify(post))) return send();
+      var stop = function (msg) { finish(); var er = UI.$('fErr'); if (er && a.draft === d) er.textContent = msg; else UI.toast(msg); };
+      // 內容改過就不能拿同一個 reqId 直接送（原請求晚到會蓋回去）：先把上一次確認下來
+      settle(pend).then(function (s) {
+        if (!s.ok) { if (s.code === 'AUTH') return finish(); return stop('上一次儲存的結果還沒確定，這次先不送。請稍後再按一次'); }
+        if (!own) {                                             // 別張表單送過的新公告：先讓主管看清單，免得同一則建兩次
+          refresh();
+          return stop(s.data ? '上一次按上架的公告已確認建立。請先到清單確認，還要再新增一則就再按一次' : '上一次按上架的結果一直沒有確定。請先到清單確認有沒有那一則，要新增就再按一次');
+        }
+        if (s.data && !post.id) { post.id = s.data.post.id; a.savingId = post.id; if (a.draft === d) a.edit = post.id; }   // 上一次已建立：這次改成編輯那一則
+        if (post.id) { rid = newReqId(); if (a.draft === d) a.reqId = rid; }   // 換新 reqId；還是新公告（等超過上限、不知道建了沒）就沿用，後端才擋得住重複
+        send();
+      }).then(null, function (e) { finish(); console.error(e); });
     };
   }
   function readB64(file) {
@@ -523,9 +577,15 @@ var Admin = (function () {
 
   /* ---------- 事件 ---------- */
   function act(btn, action, payload, okMsg, confirmMsg) {
+    var id = payload.postId;
+    // 這則的儲存還在送：現在改置頂／上下架，會被那次儲存稍後的寫入蓋掉
+    if (id && a.saving && a.savingId === id) { UI.toast('這則還在儲存中，請等結果出來再按一次'); return; }
+    var rec = id && a.lost[id];
+    // 正在確認上一次儲存（多半是剛按了編輯）：這時改置頂，接著開出來的表單會帶舊的置頂狀態蓋回去
+    if (rec && rec.busy) { UI.toast('這則上一次儲存的結果還沒確定，請稍後再按一次'); return; }
     if (confirmMsg && !confirm(confirmMsg)) return;
     var done = UI.busy(btn, '…');
-    API.admin(action, payload).then(function (r) {
+    var go = function () { API.admin(action, payload).then(function (r) {
       done();
       if (!r.ok) {
         if (r.code === 'AUTH') return;
@@ -538,7 +598,14 @@ var Admin = (function () {
       a.dirty = true;
       if (a.embed && action === 'setPublished') a.expand = null;   // 嵌入的面板：上下架後這則離開目前分類，面板一起收
       load(true);                                                  // 回條在 setData 一起作廢、開著的面板重抓
-    });
+    }); };
+    if (!rec) return go();
+    // 這則有結果不明的儲存：先確認下來再改，否則那次晚寫入會把置頂蓋回去
+    settle(rec).then(function (s) {
+      if (!s.ok) { done(); if (s.code !== 'AUTH') UI.toast('這則上一次儲存的結果還沒確定，請稍後再按一次'); return; }
+      if (s.data) okMsg = '上一次按儲存的內容已確認存好；' + okMsg;
+      go();
+    }).then(null, function (e) { done(); console.error(e); });
   }
   function codeAct(btn, action, st) {
     var done = UI.busy(btn, '…');
@@ -549,20 +616,28 @@ var Admin = (function () {
     });
   }
   function find(id) { return a.data.posts.filter(function (p) { return p.id === id; })[0]; }
-  // 開編輯表單。這則有過結果不明的寫入時，手上的清單不能信：一定先讀到最新的，讀不到就不開
+  // 開編輯表單。這則有過結果不明的寫入時，手上的清單不能信：先把沒確定的儲存確認下來、讀到最新的，任何一步沒成就不開
   function editPost(btn, id) {
-    if (!a.unsure[id]) { startEdit(find(id)); render(); return; }
-    if (a.reading) return;
-    a.reading = true;
-    var done = UI.busy(btn, '讀取最新內容…'), from = a.draft, tab = a.tab;
-    load(true, true).then(function (r) {
-      a.reading = false; done();
-      // 等待中人已經走到別的地方（開別則、換分頁、關面板）：不把他拉回來
-      if (a.draft !== from || a.tab !== tab || (a.embed && a.expand !== id) || !UI.sheetOpen()) return;
-      var p = r && r.ok && find(id);
-      if (p) { startEdit(p); render(); }
-      else if (!r || r.code !== 'AUTH') UI.toast('讀不到這則的最新內容，先不開放編輯。請重新整理清單後再按「編輯」');
-    }, function (e) { a.reading = false; done(); console.error(e); });
+    var rec = a.lost[id];
+    if (!a.unsure[id] && !rec) { startEdit(find(id)); render(); return; }
+    if (a.reading[id]) return;
+    a.reading[id] = true;
+    var done = UI.busy(btn, rec ? '確認上一次儲存…' : '讀取最新內容…'), from = a.draft, tab = a.tab;
+    var end = function () { delete a.reading[id]; done(); };
+    // 等待中人已經走到別的地方（開別則、換分頁、關面板）：不把他拉回來
+    var gone = function () { return a.draft !== from || a.tab !== tab || (a.embed && a.expand !== id) || !UI.sheetOpen(); };
+    settle(rec).then(function (s) {
+      if (!s.ok) { end(); if (s.code !== 'AUTH') UI.toast('這則上一次儲存的結果還沒確定，先不開放編輯。請稍後再按「編輯」'); return; }
+      if (s.data) UI.toast('上一次按儲存的內容已確認存好');
+      if (gone()) return end();                             // 重讀會重畫，關掉的面板會被叫回來
+      return load(true, true).then(function (r) {
+        end();
+        if (gone()) return;
+        var p = r && r.ok && find(id);
+        if (p) { startEdit(p); render(); }
+        else if (!r || r.code !== 'AUTH') UI.toast('讀不到這則的最新內容，先不開放編輯。請重新整理清單後再按「編輯」');
+      });
+    }).then(null, function (e) { end(); console.error(e); });
   }
   function bind(s) {
     s.querySelectorAll('[data-af]').forEach(function (b) { b.onclick = function () { a.filter = b.dataset.af; a.expand = null; render(); }; });
@@ -583,7 +658,14 @@ var Admin = (function () {
         var text = L.unsignedText(p.title, rows);
         // 剪貼簿可能拖很久才失敗：走退路前名單要還是這一份、還沒超過 5 分鐘、人也還在這一則
         copyText(text, function () { return young() && here() && a.receipts[p.id] === rows; })
-          .then(function (ok) { if (ok === null) again(); else if (ok) UI.toast('已複製，可以貼到 LINE 群組'); else showText(text); });
+          .then(function (ok) {
+            if (ok === null) return again();
+            if (!ok) return showText(text);
+            if (young()) return UI.toast('已複製，可以貼到 LINE 群組');
+            // 剪貼簿拖過 5 分鐘才成功：剪貼簿裡是舊名單了，不能說「已複製」
+            if (here()) { forgetReceipts(p.id); keepY(render); }
+            UI.toast('剛才複製到的是超過 5 分鐘的舊名單，請不要貼出，再按一次複製');
+          });
       };
     });
     s.querySelectorAll('[data-rx]').forEach(function (b) {

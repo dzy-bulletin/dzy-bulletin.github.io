@@ -103,7 +103,7 @@ let inflight = 0;
 
 function newPage(view, ticket) {
   const events = { toasts: [], confirms: [] };
-  const page = { events, confirm: true, clip: '', clipFail: false, clipHang: false, clipWaiting: [], legacyOk: false, lastTa: null, hold: null, held: [], fail: null, requests: [] };
+  const page = { events, confirm: true, clip: '', clipFail: false, clipHang: false, clipWaiting: [], legacyOk: false, lastTa: null, mono: 0, hold: null, held: [], late: [], fail: null, requests: [] };
   const fixed = {};
   ['sheet', 'mask', 'viewer', 'vbody', 'vname', 'vclose', 'toast', 'app', 'meBar', 'foot'].forEach((id) => { fixed[id] = new El('div', { id }); });
   fixed.toast.onText = (t) => events.toasts.push(t);
@@ -134,6 +134,11 @@ function newPage(view, ticket) {
     if (page.hold === action) {
       // holdFail：扣著，放行時回失敗（用來重現「人已經離開表單，失敗才回來」）
       if (page.holdFail) { const code = page.holdCode; return new Promise((ok) => page.held.push(() => ok(failed(code)))); }
+      // holdLate：放行時前端先拿到逾時，這個請求「卡在後端」，之後 op land 才真的送到（第一次晚寫入）
+      if (page.holdLate) {
+        page.late.push(() => doFetch(url, opts).then((r) => r.text()));
+        return new Promise((ok, no) => page.held.push(() => no(Object.assign(new Error('逾時'), { name: 'AbortError' }))));
+      }
       // holdLost：請求照送、伺服器寫完，放行時前端拿到的是逾時（回應弄丟）
       if (page.holdLost) { const sent = doFetch(url, opts); return new Promise((ok, no) => page.held.push(() => sent.then(() => no(Object.assign(new Error('逾時'), { name: 'AbortError' })), no))); }
       // holdReply：請求照送（伺服器用「現在」的資料回），只是回應扣著不交給畫面，用來重現「舊回應晚到」
@@ -153,7 +158,8 @@ function newPage(view, ticket) {
   const ctx = {
     console: { log: console.error, warn: console.error, error: (e) => process.stderr.write('[前端 console.error] ' + String(e).slice(0, 100) + '\n') }, setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, URL, URLSearchParams, AbortController, FileReader,
     fetch: fakeFetch, document, localStorage: storage(), sessionStorage: storage(), isSecureContext: true,
-    navigator: { clipboard: { writeText: (t) => { if (page.clipHang) return new Promise((ok, no) => page.clipWaiting.push(no)); if (page.clipFail) return Promise.reject(new Error('擋')); page.clip = t; return Promise.resolve(); } } },
+    performance: { now: () => Number(process.hrtime.bigint() / 1000000n) + page.mono },
+    navigator: { clipboard: { writeText: (t) => { if (page.clipHang) return new Promise((ok, no) => page.clipWaiting.push({ no, ok: () => { page.clip = t; ok(); } })); if (page.clipFail) return Promise.reject(new Error('擋')); page.clip = t; return Promise.resolve(); } } },
     location: { hostname: 'localhost', search: '?mode=cloud&api=' + API + '/' + (view === 'standalone' ? '' : '&embed=dzy&view=' + view), pathname: '/index.html', origin: 'http://localhost', reload() {} },
     confirm: (msg) => { events.confirms.push(msg); return page.confirm; },
     Staff: {
@@ -213,7 +219,15 @@ async function handle(c) {
     await idle();
     return !!find(c.sel).disabled;
   } else if (c.op === 'advance') {
-    S.ctx.__skew += c.ms;
+    S.ctx.__skew += c.ms; S.mono += c.ms;       // 時間真的過去：牆上時鐘與單調時鐘一起走
+  } else if (c.op === 'wall') {
+    S.ctx.__skew += c.ms;                       // 只有牆上時鐘被調整（手機校時、改時間）
+  } else if (c.op === 'land') {
+    const texts = await Promise.all(S.late.splice(0).map((f) => f()));
+    return texts.map((t) => JSON.parse(t).ok);
+  } else if (c.op === 'log') {
+    await idle();
+    return S.requests.slice();
   } else if (c.op === 'mark') {
     find(c.sel).probeMark = true;            // 記號掛在元素物件上：畫面重畫就換了一個元素，記號跟著不見
   } else if (c.op === 'value') {
@@ -247,9 +261,10 @@ async function handle(c) {
   else if (c.op === 'clipGet') { await idle(); return S.clip; }
   else if (c.op === 'clipFail') S.clipFail = c.on;
   else if (c.op === 'clipHang') { S.clipHang = c.on; S.legacyOk = c.on && c.legacy; }
-  else if (c.op === 'clipReject') S.clipWaiting.splice(0).forEach((no) => no(new Error('擋')));
+  else if (c.op === 'clipReject') S.clipWaiting.splice(0).forEach((w) => w.no(new Error('擋')));
+  else if (c.op === 'clipAccept') S.clipWaiting.splice(0).forEach((w) => w.ok());
   else if (c.op === 'fail') { S.fail = c.action; S.failCode = c.code; }
-  else if (c.op === 'hold') { S.hold = c.action; S.holdReply = !!c.reply; S.holdFail = !!c.fail; S.holdCode = c.code; S.holdLost = !!c.lost; }
+  else if (c.op === 'hold') { S.hold = c.action; S.holdReply = !!c.reply; S.holdFail = !!c.fail; S.holdCode = c.code; S.holdLost = !!c.lost; S.holdLate = !!c.late; }
   else if (c.op === 'poison') S.poison = { action: c.action, data: c.data };
   else if (c.op === 'release') { S.hold = null; S.held.splice(0).forEach((f) => f()); }
   else if (c.op === 'requests') { await idle(); return S.requests.filter((a) => a === c.action).length; }
