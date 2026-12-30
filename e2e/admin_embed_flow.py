@@ -448,6 +448,7 @@ class Flow(object):
         o = self.obs()
         self.eq('超過 5 個：第 6 個不收', [o['form']['files'], o['err']], [names[:5], names[5] + '：最多 5 個附件，未加入'])
         self.eq('滿 5 個：選檔鈕收起來並說明', [o['fileInput'], o['add'], o['limit']], [False, None, ['已達 5 個附件上限']])
+        self.d.scan('新增公告-有附件')
         self.d.click('[data-rmf="0"]')
         o = self.obs()
         self.eq('移除一個後又能加', [o['form']['files'], o['fileInput']], [names[1:5], True])

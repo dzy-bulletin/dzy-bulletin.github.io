@@ -485,6 +485,23 @@ def run_browser(seed):
                     check(label + ' 開著面板沒有左右捲動', over <= 0, over)
                     drv.pg.screenshot(path=os.path.join(ART, '面板-%d.png' % width))
                     flow.close_panel()
+                    # 窄畫面的新增公告：上架鈕（手機固定在底部）要在畫面內、按得下去
+                    drv.open('new', TICKET)
+                    title = '窄畫面新增 %d' % width
+                    drv.fill('#fTitle', title)
+                    drv.click('#uAll')
+                    box = drv.frame.locator('#fSave').bounding_box()
+                    inside = bool(box) and box['y'] >= 0 and box['y'] + box['height'] <= height and box['x'] >= 0 and box['x'] + box['width'] <= width
+                    check(label + ' 上架鈕在畫面內', inside, box)
+                    drv.pg.screenshot(path=os.path.join(ART, '新增-%d.png' % width))
+                    drv.click('#fSave')
+                    check(label + ' 新增後提示', drv.events()['toasts'][-1:] == ['已上架'], '沒有看到「已上架」')
+                    pid = 'P-%s-001' % TODAY.strftime('%Y%m%d')
+                    flow.W.posts[pid] = {'id': pid, 'title': title, 'units': D.UNITS[:], 'publishOn': flow.W.today, 'expiresOn': '', 'pinned': False,
+                                         'published': True, 'offOn': '', 'body': '', 'files': []}
+                    drv.open('posts', TICKET)
+                    flow.cur = 'on'
+                    flow.verify_list(label + ' 新增後的上架中')
                 guarded(label, narrow)
                 errors.extend(drv.errors)
                 ctx.close()
