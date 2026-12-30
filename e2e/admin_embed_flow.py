@@ -1894,8 +1894,27 @@ class Flow(object):
                 self.d.copy_event(collapsed)
             return run
 
+        def busy():                          # 有複製正在寫的時候點畫面／回到頁面：不補寫
+            self.open_row(p['id'])
+            self.d.clip_fail(False)
+            self.d.clip_hang(True)
+            self.d.click(cp)
+            self.d.clip_hang(False)                  # 之後的寫入會立刻成功：有補寫的話剪貼簿一定會變
+            self.d.clip_set('（記號）')
+            self.d.win_focus()
+            self.d.visible()
+            self.close_panel()
+            self.eq('有複製在寫時：不補寫', self.d.clip_get(), '（記號）')
+            self.d.clip_fail(True)
+            self.d.clip_reject()
+
+        def reload():
+            self.d.reload('posts', TICKET)
+
         table = (
-            ('名單寫進去了但已不能用', stale_again, {'none': 'pending', 'pending': 'pending', 'expired': 'pending', 'cleared': 'pending'}),
+            ('有複製正在寫時叫醒', busy, same),
+            ('整頁重載', reload, same),
+            ('名單寫進去了但已不能用',stale_again, {'none': 'pending', 'pending': 'pending', 'expired': 'pending', 'cleared': 'pending'}),
             ('之後一次複製成功', confirmed, dict((s, 'none') for s in self.STATES)),
             ('手動複製畫面按出新名單', manual(0), dict((s, 'none') for s in self.STATES)),
             ('手動複製畫面沒選到字就按複製', manual(0, True), same),
@@ -1910,6 +1929,152 @@ class Flow(object):
                 event()
                 self.eq('狀態表｜%s × %s' % (label, state), self.state_now(), want[state])
         self.d.clip_fail(False)
+
+    def probe_slow_rewrite(self):
+        """改寫本身卡超過 10 分鐘才成功：剪貼簿已換成提示，訊息要跟著變。"""
+        p = self.listed_post()
+        if not p:
+            return
+        self.open_posts()
+        self.open_row(p['id'])
+        self.d.clip_hang(True)
+        self.d.click('[data-cp="%s"]' % p['id'])
+        self.close_panel()
+        self.d.clip_accept()                                  # 舊名單寫進去；改寫那次卡住
+        self.d.advance(11 * 60000)
+        self.d.win_focus()
+        self.eq('改寫卡著、超過 10 分鐘：警告還在', self.shown(), 'old')
+        self.d.clip_accept()
+        self.eq('之後那次改寫才成功：顯示已清掉', [self.d.clip_get(), self.shown()], [EXPIRED_TEXT, 'cleared'])
+        self.d.clip_hang(False)
+        self.d.reload('posts', TICKET)
+        self.eq('重載後仍是已清掉', self.shown(), 'cleared')
+
+    # ----- 剪貼簿警告跨整頁重載（管理系統切分頁、後端搬家重整） -----
+    def probe_warn_reload(self):
+        p = self.listed_post()
+        if not p:
+            return
+        self.d.storage_break(False)
+
+        def make(view='posts'):
+            self.d.clip_fail(False)
+            if view == 'standalone':                           # 舊版面：點一下展開回條、再點一下收起
+                self.d.open('standalone', self.admin_token())
+                rx = '[data-rx="%s"]' % p['id']
+                self.d.click(rx)
+                self.d.clip_hang(True)
+                self.d.click('[data-cp="%s"]' % p['id'])
+                self.d.click(rx)
+                self.d.clip_accept()
+                self.d.clip_reject()
+                self.d.clip_hang(False)
+                return self.d.clip_get()
+            self.open_posts()
+            old = self.stale_write(p)
+            self.d.clip_fail(False)
+            return old
+
+        def wake():
+            self.d.click('.copy-warn span')
+            self.d.win_focus()
+            self.d.visible()
+
+        def check(label, old, rewrite):
+            wake()
+            if rewrite:
+                self.eq(label + '：補寫', [self.d.clip_get(), self.shown()], [EXPIRED_TEXT, 'cleared'])
+            else:
+                self.eq(label + '：只留警告、不補寫', [self.d.clip_get(), self.warns()], [old, [self.MAYBE_OLD]])
+
+        old = make()
+        saved = self.d.clip_store()
+        self.eq('儲存的只有一筆、只有四個欄位', [len(saved), sorted(json.loads(saved[0][1])) if saved else None], [1, ['at', 'msg', 'state', 'until']])
+        text = saved[0][1] if saved else ''
+        self.check('儲存的內容沒有姓名、標題、名單', not any(s['name'] in text for s in self.W.staff) and p['title'] not in text and old not in text, text)
+        for view in ('board', 'new', 'posts'):                 # 切到任何一頁都看得到
+            self.d.reload(view, TICKET)
+            self.eq('重載到 %s：警告原字照樣' % view, [self.warns(), self.d.clip_get()], [[self.MAYBE_OLD], old])
+        check('期限內重載', old, True)
+        self.d.reload('posts', TICKET)
+        self.eq('重載後：已清掉的訊息留著', self.warns(), [self.CLEARED])
+        self.d.click('.copy-warn button')
+        self.eq('重載後按知道了：收掉、儲存清掉', [self.warns(), self.d.clip_store()], [[], []])
+        self.d.reload('posts', TICKET)
+        self.eq('再重載不回來', self.warns(), [])
+
+        old = make()
+        self.d.reload('posts', TICKET)
+        self.d.click('.copy-warn button')
+        self.d.reload('board', TICKET)
+        wake_old = self.warns()
+        self.d.win_focus()
+        self.eq('警告按知道了再重載：不回來、不補寫', [wake_old, self.d.clip_get()], [[], old])
+
+        for label, before, after, rewrite in (
+                ('9 分鐘後重載', [('advance', 9 * 60000)], [], True),
+                ('超過 10 分鐘後重載', [('advance', 11 * 60000)], [], False),
+                ('重載後才超過 10 分鐘（重載不延期限）', [('advance', 6 * 60000)], [('advance', 5 * 60000)], False),
+                ('時鐘往回調後重載（起算在未來）', [('wall', -20 * 60000)], [], False)):
+            old = make()
+            for op, ms in before:
+                getattr(self.d, op)(ms)
+            self.d.reload('posts', TICKET)
+            for op, ms in after:
+                getattr(self.d, op)(ms)
+            check(label, old, rewrite)
+
+        old = make()                                           # 之後成功複製：儲存一起清
+        self.d.clip_fail(True)                                 # 點開那一下不要先把它補寫掉
+        self.open_row(p['id'])
+        self.d.clip_fail(False)
+        self.copy_now(p)
+        self.eq('之後成功複製：儲存清掉', self.d.clip_store(), [])
+        self.d.reload('posts', TICKET)
+        self.eq('重載後沒有警告', self.warns(), [])
+
+        old = make()                                           # 框重建（登出管理系統再進來）認不出是同一個框
+        self.d.reload('posts', TICKET, new_frame=True)
+        self.eq('框重建：警告不會回來（已知限制）', self.warns(), [])
+
+        old = make('standalone')                               # 獨立網址用固定鍵
+        self.d.reload('standalone', self.admin_token())
+        self.eq('獨立網址重載：警告回來', self.warns(), [self.MAYBE_OLD])
+        check('獨立網址重載', old, True)
+
+        self.d.clip_fail(False)                                # 儲存區被擋：退回只放記憶體
+        self.open_posts()
+        self.d.errors()
+        self.d.storage_break(True)
+        old = self.stale_write(p)
+        self.d.clip_fail(False)
+        self.eq('儲存被擋：警告照常', [self.warns(), self.d.errors()], [[self.MAYBE_OLD], []])
+        check('儲存被擋：同一頁', old, True)
+        self.d.reload('posts', TICKET)
+        self.eq('儲存被擋時重載：沒有警告、沒有例外', [self.warns(), self.d.errors()], [[], []])
+        self.d.storage_break(False)
+
+        old = make()                                           # 儲存內容被竄改
+        key, value = self.d.clip_store()[0]
+        good = json.loads(value)
+        tampered = [('不是 JSON', '{壞', False), ('不是物件', '[1]', False), ('不認得的訊息代號', dict(good, msg='nope'), False),
+                    ('訊息代號是原型鍵', dict(good, msg='__proto__'), False), ('訊息代號是標籤', dict(good, msg='<img src=x>'), False),
+                    ('沒有訊息代號', {'state': 'pending'}, False),
+                    ('起算時間型別不對', dict(good, at='abc'), True), ('沒有期限', dict((k, v) for k, v in good.items() if k != 'until'), True),
+                    ('期限被拉長', dict(good, until=good['at'] + 10 ** 12), True), ('起算在未來', dict(good, at=good['at'] + 10 ** 9, until=good['until'] + 10 ** 9), True),
+                    ('狀態不認得', dict(good, state='x'), True), ('狀態型別不對', dict(good, state={'toString': None}), True),
+                    ('訊息與狀態對不上', dict(good, msg='done'), True)]
+        for label, bad, keep in tampered:
+            self.d.clip_store_set(key, bad if isinstance(bad, str) else json.dumps(bad))
+            self.d.errors()
+            self.d.reload('posts', TICKET)
+            self.eq('竄改｜%s：沒有例外' % label, self.d.errors(), [])
+            if keep:
+                check('竄改｜' + label, old, False)
+            else:
+                wake_w = self.warns()
+                self.d.win_focus()
+                self.eq('竄改｜%s：整筆丟掉' % label, [wake_w, self.d.clip_store(), self.d.clip_get()], [[], [], old])
 
     def probe_proto_ext(self):
         """副檔名是物件原型鍵：照「只接受 Word／PDF／Excel」擋下，不送上傳。"""
@@ -2697,7 +2862,7 @@ class Flow(object):
             # 這幾項拿測試端的應有狀態比對名單，要排在會改伺服器資料的項目前面
             at = todo.index(self.probe_bad_upload) + 1
             todo[at:at] = [self.probe_copy_clock, self.probe_copy_left, self.probe_copy_slow, self.probe_manual_expire, self.probe_fuzz_rows,
-                           self.probe_slow_receipts, self.probe_spoil_retry, self.probe_spoil_expiry, self.probe_warn_table, self.probe_proto_ext]
+                           self.probe_slow_receipts, self.probe_spoil_retry, self.probe_spoil_expiry, self.probe_warn_table, self.probe_slow_rewrite, self.probe_warn_reload, self.probe_proto_ext]
             todo += [self.probe_render_state, self.probe_proto_keys]     # proto_keys 會換掉整組資料，放最後
         for fn in todo:
             try:

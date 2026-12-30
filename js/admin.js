@@ -716,14 +716,24 @@ var Admin = (function () {
    *     名單寫進去了但已不能用               待補寫    待補寫（重新算）  待補寫    待補寫
    *     之後一次複製確認成功                 無        無                無        無
    *     補寫成功                             —         已清掉            —         —
+   *     改寫卡超過 10 分鐘後才成功           —         —                 已清掉    —
    *     手動複製畫面到期後按複製（寫提示）   無        已清掉            已清掉    已清掉
    *     補寫被拒                             —         待補寫            —         —
    *     改寫失敗超過 10 分鐘                 —         過期              —         —
+   *     有複製正在寫的時候點畫面／回到頁面   無        待補寫（略過）    過期      已清掉
+   *     整頁重載（切管理系統分頁、後端搬家） 無        待補寫（逾期→過期） 過期    已清掉
    *     按「知道了」                         —         無                無        無
    *     複製沒成／還沒結果、超過 10 秒、切換公告、清單重抓、面板開關、重畫     一律不變
+   *     分頁儲存區不能用時，整頁重載後一律回到「無」。
    *
    * (ii) 短暫提示（.copy-note）：只有「超過 10 秒還沒完成」。該次複製一有結果（或按它的「知道了」）就收，不影響 (i)。 */
   var MAYBE_OLD = '剪貼簿裡可能是舊名單，請不要貼上。請回到公告再按一次複製。';
+  // 訊息一律用代號查這張表（儲存區只放代號，讀回來的字串不會上畫面）
+  var SPOIL_TEXT = Object.assign(map(), {
+    maybe: MAYBE_OLD,
+    late: '剛才那次複製太晚完成，名單已經不能用：剪貼簿已換成提示文字。請回到公告再按一次複製。',
+    done: '已清掉剪貼簿裡的舊名單'
+  });
   var copying = 0, spoil = null, watching = false;           // copying＝正在寫進剪貼簿的正常內容筆數
   function copyText(t, still) {
     if (t === EXPIRED_TEXT) return writeClip(t);
@@ -755,7 +765,7 @@ var Admin = (function () {
         if (typeof ta.selectionStart !== 'number' || ta.selectionStart !== ta.selectionEnd) endSpoil();
         return;
       }
-      e.preventDefault(); if (e.clipboardData) { e.clipboardData.setData('text/plain', EXPIRED_TEXT); if (spoil) cleared(spoil, '已清掉剪貼簿裡的舊名單'); }
+      e.preventDefault(); if (e.clipboardData) { e.clipboardData.setData('text/plain', EXPIRED_TEXT); if (spoil) cleared(spoil, 'done'); }
       expire();
     };
     UI.onLeave(function () { clearTimeout(timer); });
@@ -770,13 +780,45 @@ var Admin = (function () {
     box.querySelector('button').onclick = onOk;
     return box;
   }
-  // (i) 只有下面三個函式動它
-  function showSpoil(text) {
+  // (i) 只有下面幾個函式動它
+  function showSpoil() {
     if (!warnBox) warnBox = msgBox('copy-warn', 'alert', endSpoil);      // 按「知道了」＝不要再補寫
-    warnBox.querySelector('span').textContent = text;
+    warnBox.querySelector('span').textContent = SPOIL_TEXT[spoil.msg];
   }
-  function cleared(job, text) { job.state = 'cleared'; showSpoil(text); }
-  function endSpoil() { spoil = null; if (warnBox) { warnBox.remove(); warnBox = null; } }
+  function cleared(job, code) { job.state = 'cleared'; job.msg = code; showSpoil(); saveSpoil(); }
+  function endSpoil() { spoil = null; if (warnBox) { warnBox.remove(); warnBox = null; } saveSpoil(); }
+  /* (i) 另存分頁儲存區：管理系統切分頁是整頁重載（只換框的網址），警告與待補寫要留著。
+   * 只存狀態、訊息代號、起算與期限（跨重載只能用牆上時間），不存名單或任何姓名。
+   * 嵌入版的鍵帶框代號（window.name），獨立網址用固定鍵。存不了就只靠記憶體 */
+  var CLIP_KEY = 'dzyb_clip';
+  function clipKey() {
+    try { if (window.parent === window) return CLIP_KEY; var id = frameId(); return id ? CLIP_KEY + '_' + id : ''; } catch (e) { return ''; }
+  }
+  function saveSpoil() {
+    var key = clipKey();
+    if (!key) return;
+    try {
+      if (!spoil) return sessionStorage.removeItem(key);
+      var at = Math.round(Date.now() - age(spoil.at));
+      sessionStorage.setItem(key, JSON.stringify({ state: spoil.state, msg: spoil.msg, at: at, until: at + SPOIL_MS }));
+    } catch (e) {}
+  }
+  // 頁面載入時還原。讀回來的當不可信輸入：不認得的訊息代號整筆丟掉；欄位型別或組合不對、起算時間在未來（時鐘往回調）
+  // 一律當期限已過＝只留警告、不補寫
+  function restoreSpoil() {
+    var key = clipKey(), r = null;
+    if (!key) return;
+    try { var raw = sessionStorage.getItem(key); if (raw === null) return; r = JSON.parse(raw); } catch (e) {}
+    if (!obj(r) || !str(r.msg) || !SPOIL_TEXT[r.msg]) return saveSpoil();   // spoil 是 null＝清掉這筆
+    var sane = num(r.at) && num(r.until) && r.until - r.at <= SPOIL_MS && (r.msg === 'maybe' ? r.state === 'pending' || r.state === 'expired' : r.state === 'cleared');
+    var state = sane ? r.state : 'expired', elapsed = sane ? Date.now() - r.at : -1;
+    if (state === 'pending' && !(elapsed >= 0 && Date.now() <= r.until)) state = 'expired';
+    elapsed = Math.max(0, elapsed);
+    spoil = { state: state, msg: sane ? r.msg : 'maybe', at: { t: ticks() - elapsed, w: Date.now() - elapsed }, failed: true };
+    showSpoil();
+    watchSpoil();
+    if (!sane) saveSpoil();
+  }
   // (ii)
   function hideNote() { if (noteBox) { noteBox.remove(); noteBox = null; } }
   function slowCopy(n) {
@@ -790,22 +832,23 @@ var Admin = (function () {
   // 之後使用者點畫面或回到這一頁時再補寫（頁面失焦時瀏覽器會拒絕寫剪貼簿）。
   // 只在改寫失敗後 10 分鐘內補：更久以後剪貼簿多半是使用者別處複製的東西，不能蓋
   function spoilCopy() {
-    var job = spoil = { state: 'pending', at: stamp(), failed: false };
-    showSpoil(MAYBE_OLD);
+    var job = spoil = { state: 'pending', msg: 'maybe', at: stamp(), failed: false };
+    showSpoil();
+    saveSpoil();
     watchSpoil();
-    writeSpoil(job, '剛才那次複製太晚完成，名單已經不能用：剪貼簿已換成提示文字。請回到公告再按一次複製。');
+    writeSpoil(job, 'late');
   }
   function writeSpoil(job, done) {
     copyText(EXPIRED_TEXT).then(function (ok) {
       if (spoil !== job || job.state === 'cleared') return;  // 期間有新的成功複製、按了「知道了」、又有新的舊名單，或別次已經補寫成功
       if (ok) return cleared(job, done);
-      if (!job.failed) { job.failed = true; job.at = stamp(); }
+      if (!job.failed) { job.failed = true; job.at = stamp(); saveSpoil(); }
     });
   }
   function retrySpoil() {
     if (!spoil || spoil.state !== 'pending') return;
-    if (age(spoil.at) > SPOIL_MS) { spoil.state = 'expired'; return; }   // 逾時不補，警告照舊留著
-    if (!copying && document.visibilityState !== 'hidden') writeSpoil(spoil, '已清掉剪貼簿裡的舊名單');
+    if (age(spoil.at) > SPOIL_MS) { spoil.state = 'expired'; saveSpoil(); return; }   // 逾時不補，警告照舊留著
+    if (!copying && document.visibilityState !== 'hidden') writeSpoil(spoil, 'done');
   }
   // click 用冒泡階段：複製鈕自己的處理先跑，有新的複製在寫就不補寫
   function watchSpoil() {
@@ -1007,5 +1050,6 @@ var Admin = (function () {
   }
 
   function hasDraft() { return !!a.draft && !!UI.store.get('atoken'); }   // api.js：收到 MOVED 時，登入中且有草稿就不自動重載
+  restoreSpoil();   // 每一頁都還原（不只公告管理）：放在最後，上面的變數都設好了
   return { open: open, openEmbedded: openEmbedded, needLogin: needLogin, takeDirty: takeDirty, hasDraft: hasDraft };
 })();

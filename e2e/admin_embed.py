@@ -128,6 +128,8 @@ class DomDriver(object):
     def storage_break(self, on): self.cmd(op='storageBreak', on=on)
     def storage_set(self, text): self.cmd(op='storageSet', text=text)
     def stored(self): return self.cmd(op='stored')
+    def clip_store(self): return self.cmd(op='clipStore')            # 分頁儲存區裡剪貼簿警告的紀錄 [[鍵, 值]]
+    def clip_store_set(self, key, value): self.cmd(op='clipStoreSet', key=key, value=value)
     def set_token(self, t): self.cmd(op='token', value=t)   # 同一頁換了一次登入（localStorage 的管理憑證被覆蓋）
 
     def land(self): return self.cmd(op='land')

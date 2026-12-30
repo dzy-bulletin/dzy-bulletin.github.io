@@ -123,7 +123,7 @@ function newPage(view, ticket, carry, poison) {
   page.session = carry ? carry.session : sessionStore();
   page.errors = [];                 // 前端 console.error 與沒接住的例外（op errors 取走）
   page.timers = []; page.timerSeq = 0;
-  if (carry) { page.late = carry.late; page.mono = carry.mono; }
+  if (carry) { page.late = carry.late; page.mono = carry.mono; page.clip = carry.clip; }   // 剪貼簿是手機的，重載不會清
   const fixed = {};
   ['sheet', 'mask', 'viewer', 'vbody', 'vname', 'vclose', 'toast', 'app', 'meBar', 'foot'].forEach((id) => { fixed[id] = new El('div', { id }); });
   fixed.toast.onText = (t) => events.toasts.push(t);
@@ -197,6 +197,7 @@ setInterval, clearInterval, setImmediate, URL, URLSearchParams, AbortController,
     }
   };
   ctx.window = ctx;
+  ctx.parent = view === 'standalone' ? ctx : {};    // 嵌入版＝有上層框；獨立網址＝自己就是最上層
   Object.assign(ctx, listen(page.winListeners));
   ctx.name =carry ? carry.name : '';       // window.name：同一個框重載會留著，框重建（newFrame）就沒了
   vm.createContext(ctx);
@@ -211,7 +212,7 @@ setInterval, clearInterval, setImmediate, URL, URLSearchParams, AbortController,
   S = page;
   // standalone＝獨立網址的舊版面：ticket 放的是通行碼登入拿到的管理憑證
   if (view === 'standalone') vm.runInContext('UI.store.set("atoken", ' + JSON.stringify(ticket) + '); Admin.open()', ctx);
-  else vm.runInContext('Admin.openEmbedded(' + JSON.stringify(view) + ')', ctx);
+  else if (view !== 'board')vm.runInContext('Admin.openEmbedded(' + JSON.stringify(view) + ')', ctx);
 }
 
 const tick = () => new Promise((ok) => setImmediate(ok));
@@ -254,7 +255,9 @@ async function handle(c) {
     if (typeof ta.oncopy === 'function') ta.oncopy({ preventDefault() { stopped = true; }, clipboardData: { setData: (t, v) => { data = v; } } });
     if (stopped) { if (data !== null) S.clip = data; } else if (!c.collapsed) S.clip = ta.value;
   }
-  else if (c.op === 'reload') newPage(c.view, c.ticket, { session: S.session, late: S.late, mono: S.mono, skew: S.ctx.__skew, name: c.newFrame ? '' : S.ctx.name });
+  else if (c.op === 'reload') newPage(c.view, c.ticket, { session: S.session, late: S.late, mono: S.mono, skew: S.ctx.__skew, name: c.newFrame ? '' : S.ctx.name, clip: S.clip });
+  else if (c.op === 'clipStore') { await idle(); return Array.from(S.session.m.entries()).filter((e) => e[0].indexOf('dzyb_clip') === 0); }
+  else if (c.op === 'clipStoreSet') S.session.m.set(c.key, c.value);
   else if (c.op === 'token') vm.runInContext('UI.store.set("atoken", ' + JSON.stringify(c.value) + ')', S.ctx);
   else if (c.op === 'storageBreak') S.session.broken = c.on;
   else if (c.op === 'storageSet') S.session.m.set('dzyb_lost', c.text);
