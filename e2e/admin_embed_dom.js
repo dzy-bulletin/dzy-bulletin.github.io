@@ -125,7 +125,11 @@ function newPage(view, ticket) {
     const action = JSON.parse(opts.body).action;
     page.requests.push(action);
     if (page.fail === action) return Promise.resolve({ text: () => Promise.resolve(JSON.stringify({ ok: false, code: 'SERVER', message: '系統忙碌，請稍後再試' })) });
-    if (page.hold === action) return new Promise((ok, no) => page.held.push(() => doFetch(url, opts).then(ok, no)));
+    if (page.hold === action) {
+      // holdReply：請求照送（伺服器用「現在」的資料回），只是回應扣著不交給畫面，用來重現「舊回應晚到」
+      if (page.holdReply) { const sent = doFetch(url, opts); return new Promise((ok, no) => page.held.push(() => sent.then(ok, no))); }
+      return new Promise((ok, no) => page.held.push(() => doFetch(url, opts).then(ok, no)));
+    }
     return doFetch(url, opts);
   };
 
@@ -140,7 +144,7 @@ function newPage(view, ticket) {
     console, setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, URL, URLSearchParams, AbortController, FileReader,
     fetch: fakeFetch, document, localStorage: storage(), sessionStorage: storage(), isSecureContext: true,
     navigator: { clipboard: { writeText: (t) => { if (page.clipFail) return Promise.reject(new Error('擋')); page.clip = t; return Promise.resolve(); } } },
-    location: { hostname: 'localhost', search: '?mode=cloud&api=' + API + '/&embed=dzy&view=' + view, pathname: '/index.html', origin: 'http://localhost', reload() {} },
+    location: { hostname: 'localhost', search: '?mode=cloud&api=' + API + '/' + (view === 'standalone' ? '' : '&embed=dzy&view=' + view), pathname: '/index.html', origin: 'http://localhost', reload() {} },
     confirm: (msg) => { events.confirms.push(msg); return page.confirm; },
     Staff: {
       askTicket: (cb) => { inflight++; setImmediate(() => { inflight--; cb(ticket); }); },
@@ -154,7 +158,9 @@ function newPage(view, ticket) {
   });
   page.ctx = ctx; page.sheet = fixed.sheet;
   S = page;
-  vm.runInContext('Admin.openEmbedded(' + JSON.stringify(view) + ')', ctx);
+  // standalone＝獨立網址的舊版面：ticket 放的是通行碼登入拿到的管理憑證
+  if (view === 'standalone') vm.runInContext('UI.store.set("atoken", ' + JSON.stringify(ticket) + '); Admin.open()', ctx);
+  else vm.runInContext('Admin.openEmbedded(' + JSON.stringify(view) + ')', ctx);
 }
 
 const tick = () => new Promise((ok) => setImmediate(ok));
@@ -189,6 +195,14 @@ async function handle(c) {
       else if (e.tagName === 'SUMMARY') { const d = e.parentNode; if (d.attrs.open === undefined) d.attrs.open = ''; else delete d.attrs.open; }
       else fire(e, 'click');
     }
+  } else if (c.op === 'force') {
+    fire(find(c.sel, c.nth), 'click');          // 不管停用與否硬觸發：驗處理函式自己會不會忽略重複觸發
+  } else if (c.op === 'disabled') {
+    await idle();
+    return !!find(c.sel).disabled;
+  } else if (c.op === 'texts') {
+    await idle();
+    return S.sheet.querySelectorAll(c.sel).map((e) => e.textContent);
   } else if (c.op === 'press') {
     const e = find(c.sel, c.nth);
     if (typeof e.onkeydown === 'function') e.onkeydown({ key: c.key === 'Space' ? ' ' : c.key, preventDefault() {} });
@@ -211,7 +225,7 @@ async function handle(c) {
   else if (c.op === 'clipGet') { await idle(); return S.clip; }
   else if (c.op === 'clipFail') S.clipFail = c.on;
   else if (c.op === 'fail') S.fail = c.action;
-  else if (c.op === 'hold') S.hold = c.action;
+  else if (c.op === 'hold') { S.hold = c.action; S.holdReply = !!c.reply; }
   else if (c.op === 'release') { S.hold = null; S.held.splice(0).forEach((f) => f()); }
   else if (c.op === 'requests') { await idle(); return S.requests.filter((a) => a === c.action).length; }
   else throw new Error('不認得的指令 ' + c.op);

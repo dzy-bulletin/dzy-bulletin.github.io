@@ -76,12 +76,12 @@ class Flow(object):
         self.api('/__seed', data)
         self.data = data
         self.W = X.World(data, self.today)
-        if data['deleted']:
-            tok = self.api('/', {'action': 'adminLogin', 'pass': data['adminPass']})['data']['atoken']
-            for sid in data['deleted']:
-                r = self.api('/', {'action': 'staffDelete', 'atoken': tok, 'staffId': sid})
-                if not r['ok']:
-                    raise RuntimeError('刪除同仁失敗 %r' % r)
+        # 一定要登一次：__seed 寫的是「待生效」的通行碼，不消化掉的話管理系統入場券登入會被擋（沒有要刪同仁的種子會整支中斷）
+        tok = self.api('/', {'action': 'adminLogin', 'pass': data['adminPass']})['data']['atoken']
+        for sid in data['deleted']:
+            r = self.api('/', {'action': 'staffDelete', 'atoken': tok, 'staffId': sid})
+            if not r['ok']:
+                raise RuntimeError('刪除同仁失敗 %r' % r)
         for r in data['sigReads']:
             self.api('/__addRead', {'postId': r['postId'], 'staffId': r['staffId']})
 
@@ -494,77 +494,207 @@ class Flow(object):
                 self.eq('%s（%s）：只顯示原因、沒有任何公告或表單' % (label, view), [o['errbox'], o['kind']], [msg, None])
         self.ran.add('denied')
 
-    # ---------- 8. 已知問題的重現（只記錄，不算失敗） ----------
-    def probe_stale_receipts(self):
-        W = self.W
-        cand = []
-        for p in W.listing('on'):
-            r, t = W.counts(p)
-            if t - r >= 1:
-                cand.append(p)
-        if not cand:
-            return
-        p = cand[0]
+    # ---------- 8. 回條重抓、讀取失敗、重複送出（2026-12-30 隨機測試找到的三項，現在是斷言） ----------
+    def admin_token(self):
+        return self.api('/', {'action': 'adminLogin', 'pass': self.data['adminPass']})['data']['atoken']
+
+    def server_posts(self):
+        return self.api('/', {'action': 'adminData', 'atoken': self.admin_token()})['data']['posts']
+
+    def server_files(self, pid):
+        return [f['name'] for p in self.server_posts() if p['id'] == pid for f in p['files']]
+
+    def open_posts(self):
         self.d.open('posts', TICKET)
         self.cur = 'on'
-        self.open_row(p['id'])
-        before = self.obs()['panel']['secs'][1]['head']
-        ids = set(r['staffId'] for r in W.reads if r['postId'] == p['id'])
-        who = next(s for s in W.targets(p) if s['id'] not in ids)
+
+    def unsigned_post(self):
+        """上架中、還有人沒簽的公告，和其中一位沒簽的人。"""
+        W = self.W
+        for p in W.listing('on'):
+            ids = set(r['staffId'] for r in W.reads if r['postId'] == p['id'])
+            for s in W.targets(p):
+                if s['id'] not in ids:
+                    return p, s
+        raise RuntimeError('這組資料沒有「上架中且有人沒簽」的公告')
+
+    def sign(self, p, who):
         self.api('/__addRead', {'postId': p['id'], 'staffId': who['id']})
-        W.reads.append({'postId': p['id'], 'staffId': who['id'], 'at': X.SIG_AT, 'sig': True})
+        self.W.reads.append({'postId': p['id'], 'staffId': who['id'], 'at': X.SIG_AT, 'sig': True})
+
+    def toggle_pin(self, p):
         self.d.click('[data-pin="%s"]' % p['id'])
         self.toasts()
         p['pinned'] = not p['pinned']
-        o = self.obs()
-        total, head = o['panel']['secs'][0]['sum'], o['panel']['secs'][1]['head']
-        self.d.clip_set('')
-        self.d.click('[data-cp="%s"]' % p['id'])
-        copied = self.d.clip_get()
-        self.toasts()
-        if total == W.panel(p)['secs'][0]['sum'] and (head == before or who['name'] in copied.split('\n', 1)[-1]):
-            self.known('面板名單用第一次打開時的快取：上方已讀人數更新了，「還沒讀」與複製名單仍含剛簽過的人',
-                       '公告 %s：有人簽名後按置頂 → 上方「%s」、下方仍是「%s」，複製內容仍列出他' % (p['id'], total, head))
+
+    def check_latest(self, label, p):
+        self.eq(label + '：面板名單是最新的', self.obs().get('panel'), self.W.panel(p))
+        self.copy_check(label, p)
+
+    def probe_stale_receipts(self):
+        p, who = self.unsigned_post()
+        self.open_posts()
+        self.open_row(p['id'])
+        self.sign(p, who)
+        self.toggle_pin(p)
+        self.check_latest('面板開著、有人簽名後按置頂', p)
+
+    def probe_late_reply(self):
+        """回條請求還在路上、清單已重抓：晚到的舊回條不能蓋掉新的。"""
+        p, who = self.unsigned_post()
+        self.open_posts()
+        self.d.hold('receipts', reply=True)
+        self.open_row(p['id'])
+        self.d.hold(None)
+        self.sign(p, who)
+        self.toggle_pin(p)
+        self.d.release()
+        self.check_latest('舊回條晚到', p)
 
     def probe_receipts_fail(self):
-        lst = self.W.listing('on')
-        if not lst:
-            return
-        self.d.open('posts', TICKET)
-        self.cur = 'on'
-        self.d.fail('receipts')
-        self.open_row(lst[0]['id'])
-        o = self.obs()
-        t = self.toasts()
-        if o['panel'] and any(s['loading'] for s in o['panel']['secs']) and not t:
-            self.known('回條讀取失敗時沒有任何訊息，面板一直停在「載入回條中」',
-                       'receipts 回 ok:false → 面板仍是載入中、沒有提示也沒有重試鈕（關掉再開才會重抓）')
-        self.d.fail(None)
+        p = self.W.listing('on')[0]
+        failed = [False, ['回條讀取失敗：系統忙碌，請稍後再試'], ['再試一次']]
 
-    def probe_double_save(self):
-        """存檔成功到清單重抓回來之前，舊表單的「上架公告」仍可按：第二次送出時附件清單是空的。"""
-        W = self.W
+        def state():
+            sec = self.obs()['panel']['secs'][1]
+            return [sec['loading'], sec['hints'], sec['btns']]
+        self.open_posts()
+        self.d.fail('receipts')
+        self.open_row(p['id'])
+        if not self.eq('回條讀取失敗：有說明、有「再試一次」，不停在載入中', state(), failed):
+            return
+        n0 = self.d.requests('receipts')
+        self.d.click('[data-rr]')
+        self.eq('再試一次（仍失敗）：真的重抓、仍顯示原因', [self.d.requests('receipts') - n0, state()], [1, failed])
+        self.d.fail(None)
+        self.d.click('[data-rr]')
+        self.eq('再試一次成功：名單出來', self.obs().get('panel'), self.W.panel(p))
+        self.open_posts()
+        self.d.fail('receipts')
+        self.open_row(p['id'])
+        self.d.fail(None)
+        self.close_panel()
+        self.open_row(p['id'])
+        self.eq('失敗後關掉再開：也會重抓', self.obs().get('panel'), self.W.panel(p))
+
+    def probe_double_save_new(self):
+        """新增：存檔途中、存完清單還沒重抓回來，都不能再送。"""
         self.files_tmp()
+        for held, label in (('adminData', '存完清單還沒回來'), ('savePost', '存檔途中')):
+            title = '連按兩次 %s %d' % (held, self.seed)
+            self.d.open('new', TICKET)
+            self.d.fill('#fTitle', title)
+            self.d.click('#uAll')
+            self.d.upload(self.pdfs[:2])
+            n0 = self.d.requests('savePost')
+            self.d.hold(held)
+            self.d.click('#fSave')
+            self.d.wait_toast() if held == 'adminData' else None
+            self.eq('新增・%s：上架鈕停用' % label, self.d.disabled('#fSave'), True)
+            self.d.force('#fSave')
+            if held == 'savePost':                      # 附件傳完會重畫表單：新畫出來的鈕也要停用
+                self.d.upload(self.pdfs[2:3])
+                self.eq('新增・途中重畫表單：上架鈕仍停用', self.d.disabled('#fSave'), True)
+                self.d.force('#fSave')
+            self.eq('新增・%s：重複觸發不再送出' % label, self.d.requests('savePost') - n0, 1)
+            self.d.release()
+            self.toasts()
+            mine = [p for p in self.server_posts() if p['title'] == title]
+            self.eq('新增・%s：只有一則、附件都在' % label, [len(p['files']) for p in mine], [2])
+            self.eq('新增・%s：做完後鈕恢復可按' % label, self.d.disabled('#fSave'), False)
+
+    def probe_save_error(self):
+        """存檔失敗：鈕要恢復、內容與附件留著、可以再送。"""
+        self.files_tmp()
+        title = '存檔失敗再送 %d' % self.seed
         self.d.open('new', TICKET)
-        self.d.fill('#fTitle', '連按兩次 %d' % self.seed)
+        self.d.fill('#fTitle', title)
         self.d.click('#uAll')
         self.d.upload(self.pdfs[:2])
+        self.d.fail('savePost')
+        self.d.click('#fSave')
+        o = self.obs()
+        self.eq('存檔失敗：原因、附件留著、鈕可按', [o['err'], len(o['form']['files']), self.d.disabled('#fSave')], ['系統忙碌，請稍後再試', 2, False])
+        self.d.fail(None)
+        self.d.click('#fSave')
+        self.toasts()
+        self.eq('存檔失敗後再送：成功且附件都在', [len(p['files']) for p in self.server_posts() if p['title'] == title], [2])
+
+    def probe_double_save_edit(self):
+        p = next(x for x in self.W.listing('on') if x['files'])
+        names = [f['name'] for f in p['files']]
+        self.open_posts()
+        self.open_row(p['id'])
+        self.d.click('[data-ed="%s"]' % p['id'])
         n0 = self.d.requests('savePost')
         self.d.hold('adminData')
         self.d.click('#fSave')
         self.d.wait_toast()
-        self.d.click('#fSave')
-        sent = self.d.requests('savePost') - n0
+        self.eq('編輯・存完清單還沒回來：儲存鈕停用', self.d.disabled('#fSave'), True)
+        self.d.force('#fSave')
+        self.eq('編輯：重複觸發不再送出', self.d.requests('savePost') - n0, 1)
         self.d.release()
         self.toasts()
-        tok = self.api('/', {'action': 'adminLogin', 'pass': self.data['adminPass']})['data']['atoken']
-        posts = self.api('/', {'action': 'adminData', 'atoken': tok})['data']['posts']
-        mine = [p for p in posts if p['title'] == '連按兩次 %d' % self.seed]
-        if sent == 2 and len(mine) == 1 and not mine[0]['files']:
-            self.known('按「上架公告」後清單還沒重抓回來前再按一次：同一則公告被改成「沒有附件」',
-                       '送出兩次 savePost（同一個 reqId，第二次 files=[]）→ 公告只剩 1 則、附件 2→0')
+        self.eq('編輯：沒動過的附件都在', self.server_files(p['id']), names)
+
+    def probe_reload_fail(self):
+        """存成功但清單重抓失敗：舊表單不能把附件清掉，再點編輯帶到的要是剛存好的附件。"""
+        self.files_tmp()
+        lst = [x for x in self.W.listing('on') if len(x['files']) < 5]
+        p = sorted(lst, key=lambda x: not x['files'])[0]
+        names = [f['name'] for f in p['files']] + [os.path.basename(self.pdfs[0])]
+        self.open_posts()
+        self.open_row(p['id'])
+        self.d.click('[data-ed="%s"]' % p['id'])
+        self.d.upload(self.pdfs[:1])
+        self.d.fail('adminData')
+        self.d.click('#fSave')
+        kind = self.obs()['kind']
+        if kind == 'form':
+            self.d.force('#fSave')
+        self.eq('清單重抓失敗：舊表單收掉、附件沒被清掉', [kind, self.server_files(p['id'])], ['posts', names])
+        if kind != 'posts':
+            return
+        self.open_row(p['id'])
+        self.d.click('[data-ed="%s"]' % p['id'])
+        self.eq('清單重抓失敗後再點編輯：帶到剛存好的附件', self.obs()['form']['files'], names)
+        self.d.fail(None)
+        self.d.click('#fSave')
+        self.toasts()
+        self.eq('再存一次：附件仍完整', self.server_files(p['id']), names)
+
+    def probe_standalone(self):
+        """獨立網址的舊版面用同一套回條快取與儲存：一起驗（只有假 DOM 驅動能開）。"""
+        p, who = self.unsigned_post()
+        self.d.open('standalone', self.admin_token())
+
+        def signed():
+            return sorted(t.startswith('✓ ' + who['name']) for t in self.d.texts('.names span') if who['name'] in t)
+        self.d.fail('receipts')
+        self.d.click('[data-rx="%s"]' % p['id'])
+        if not self.eq('獨立版・回條讀取失敗：有說明', self.d.texts('.err'), ['回條讀取失敗：系統忙碌，請稍後再試']):
+            return
+        self.d.fail(None)
+        self.d.click('[data-rr]')
+        before = signed()
+        self.sign(p, who)
+        self.toggle_pin(p)
+        self.eq('獨立版・展開回條後按置頂：名單重抓、不停在載入中', [self.d.texts('.loading'), signed() == before], [[], False])
+        self.copy_check('獨立版', p)
 
     # ---------- 全部 ----------
+    def probes(self):
+        todo = [self.probe_stale_receipts, self.probe_late_reply, self.probe_receipts_fail, self.probe_double_save_new,
+                self.probe_save_error, self.probe_double_save_edit, self.probe_reload_fail]
+        if self.d.standalone:
+            todo.append(self.probe_standalone)
+        for fn in todo:
+            try:
+                fn()
+            except Exception as e:          # 一項中斷不能讓後面幾項沒跑到
+                self.check(fn.__name__ + ' 中斷', False, repr(e)[:600])
+            self.d.fail(None)
+
     def run(self, big=True):
         self.browse()
         self.keyboard_and_groups()
@@ -580,11 +710,6 @@ class Flow(object):
                     'pin', 'unpin', 'off-on', 'off-plan', 'republish', 'republish-expired', 'edit', 'cancel-edit', 'remove-file', 'upload', 'create', 'denied']
             miss = [x for x in need if x not in self.ran]
             self.check('完整型資料：每一種操作都實際做到', not miss, '沒做到：%s' % miss)
-
-    def probes(self):
-        self.probe_stale_receipts()
-        self.probe_receipts_fail()
-        self.probe_double_save()
 
     def empty_states(self, data):
         self.load(data)

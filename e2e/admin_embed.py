@@ -92,6 +92,8 @@ class Server(object):
 
 # ---------- 非瀏覽器驅動 ----------
 class DomDriver(object):
+    standalone = True      # 只有這支驅動能開獨立網址的舊版面
+
     def __init__(self, server):
         self.p = subprocess.Popen([server.node, os.path.join(HERE, 'admin_embed_dom.js'), server.base],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, universal_newlines=True, encoding='utf-8')
@@ -116,8 +118,11 @@ class DomDriver(object):
     def clip_get(self): return self.cmd(op='clipGet')
     def clip_fail(self, v): self.cmd(op='clipFail', on=v)
     def fail(self, action): self.cmd(op='fail', action=action)
-    def hold(self, action): self.cmd(op='hold', action=action)
+    def hold(self, action, reply=False): self.cmd(op='hold', action=action, reply=reply)
     def release(self): self.cmd(op='release')
+    def force(self, sel): self.cmd(op='force', sel=sel)
+    def disabled(self, sel): return self.cmd(op='disabled', sel=sel)
+    def texts(self, sel): return self.cmd(op='texts', sel=sel)
     def requests(self, action): return self.cmd(op='requests', action=action)
     def wait_toast(self): pass
     def scan(self, screen): pass
@@ -178,9 +183,10 @@ def run_no_browser(seed0, seeds, flows):
                 if i < flows:
                     try:
                         flow.run(big=i % 25 == 0)
-                        if i == 0:
+                        if i % 10 == 0:
                             flow.load(X.make(seed, TODAY, 'full'))
                             flow.probes()
+                        if i == 0:
                             flow.empty_states(X.make(seed, TODAY, 'empty'))
                     except Exception as e:
                         check('種子 %d 流程中斷' % seed, False, repr(e)[:1500])
@@ -247,10 +253,13 @@ TOAST_JS = """(() => { window.__toasts = []; document.addEventListener('DOMConte
 
 
 class PwDriver(object):
+    standalone = False
+
     def __init__(self, ctx, page, static_port, api_base, cm, key_of):
         self.ctx, self.pg, self.port, self.api_base, self.cm, self.key_of = ctx, page, static_port, api_base, cm, key_of
         self.pending, self.held, self.counts = set(), [], {}
         self.hold_action = self.fail_action = None
+        self.hold_reply = False
         self.confirms, self.accept, self.errors = [], True, []
         self.shots = 0
         page.on('dialog', self._dialog)
@@ -278,7 +287,8 @@ class PwDriver(object):
             return route.fulfill(status=200, content_type='application/json', headers={'Access-Control-Allow-Origin': origin},
                                  body=json.dumps({'ok': False, 'code': 'SERVER', 'message': '系統忙碌，請稍後再試'}, ensure_ascii=False))
         if action and action == self.hold_action:
-            self.held.append(route)
+            # hold_reply：請求先送出拿到回應，扣著不交給畫面（重現「舊回應晚到」）
+            self.held.append((route, route.fetch() if self.hold_reply else None))
             return None
         self.pending.add(req)
         return route.continue_()
@@ -373,15 +383,26 @@ class PwDriver(object):
           else { navigator.clipboard.writeText = window.__w; document.execCommand = window.__x; } }""", v)
 
     def fail(self, action): self.fail_action = action
-    def hold(self, action): self.hold_action = action
+    def hold(self, action, reply=False): self.hold_action, self.hold_reply = action, reply
 
     def release(self):
         self.hold_action = None
         held, self.held = self.held, []
-        for r in held:
+        for r, resp in held:
             self.pending.add(r.request)
-            r.continue_()
+            if resp:
+                r.fulfill(response=resp)
+            else:
+                r.continue_()
         self.idle()
+
+    def force(self, sel):
+        self._loc(sel).evaluate('e => { if (e.onclick) e.onclick(); }')     # 不管停用與否硬觸發
+        self.idle()
+
+    def disabled(self, sel):
+        self.idle()
+        return self._loc(sel).evaluate('e => !!e.disabled')
 
     def requests(self, action):
         self.idle()
@@ -457,7 +478,7 @@ def run_browser(seed):
             def probes():
                 flow.load(X.make(seed + 2, TODAY, 'full'))
                 flow.probes()
-            guarded('已知問題重現', probes)
+            guarded('回條重抓與重複送出', probes)
             errors.extend(drv.errors)
             if flow.tmp:
                 shutil.rmtree(flow.tmp, ignore_errors=True)
