@@ -161,6 +161,8 @@ function newPage(view, ticket) {
   };
   ctx.window = ctx;
   vm.createContext(ctx);
+  // 撥快時間（op advance）：只影響這個分頁裡的 Date.now
+  vm.runInContext('(function () { var n = Date.now; window.__skew = 0; Date.now = function () { return n() + window.__skew; }; })()', ctx);
   ['js/config.js', 'js/logic.js', 'js/ui.js', 'js/api.js', 'js/admin.js'].forEach((f) => {
     vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8'), ctx, { filename: path.join(ROOT, f) });
   });
@@ -208,6 +210,16 @@ async function handle(c) {
   } else if (c.op === 'disabled') {
     await idle();
     return !!find(c.sel).disabled;
+  } else if (c.op === 'advance') {
+    S.ctx.__skew += c.ms;
+  } else if (c.op === 'mark') {
+    find(c.sel).probeMark = true;            // 記號掛在元素物件上：畫面重畫就換了一個元素，記號跟著不見
+  } else if (c.op === 'value') {
+    await idle();
+    return find(c.sel).value;
+  } else if (c.op === 'marked') {
+    await idle();
+    return !!find(c.sel).probeMark;
   } else if (c.op === 'texts') {
     await idle();
     return S.sheet.querySelectorAll(c.sel).map((e) => e.textContent);

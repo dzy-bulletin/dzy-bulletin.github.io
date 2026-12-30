@@ -775,6 +775,158 @@ class Flow(object):
         p['units'] = want
         self.eq('獨立版・改對象後清單重抓失敗：名單是新對象的', self.row_names(), self.expect_names(p))
 
+    def probe_copy_stale(self):
+        """面板一直開著超過 5 分鐘：按複製先重讀、這次不複製（手動複製退路也一樣）。"""
+        note = ['名單超過 5 分鐘，已重新讀取，請再按一次複製']
+        p, who = self.unsigned_post()
+        cp = '[data-cp="%s"]' % p['id']
+        self.open_posts()
+        self.open_row(p['id'])
+        old = self.W.copy_text(p)
+        self.sign(p, who)
+        self.d.advance(290000)
+        self.d.click(cp)
+        self.eq('5 分鐘內照舊直接複製', [self.d.clip_get(), self.toasts()[-1:]], [old, ['已複製，可以貼到 LINE 群組']])
+        self.d.advance(20000)
+        self.d.clip_set('（原本的東西）')
+        self.d.click(cp)
+        self.eq('超過 5 分鐘按複製：不複製、提示重讀', [self.d.clip_get(), self.toasts()[-1:]], ['（原本的東西）', note])
+        self.check_latest('超過 5 分鐘重讀後', p)
+        p2, who2 = self.unsigned_post()
+        self.open_posts()
+        self.open_row(p2['id'])
+        self.sign(p2, who2)
+        self.d.advance(301000)
+        self.d.clip_fail(True)
+        self.d.click('[data-cp="%s"]' % p2['id'])
+        self.eq('手動複製退路：超過 5 分鐘不先拿舊名單出來', [self.obs().get('manual'), self.toasts()[-1:]], [None, note])
+        self.d.click('[data-cp="%s"]' % p2['id'])
+        self.eq('手動複製退路：重讀後的內容', self.obs().get('manual'), self.W.copy_text(p2))
+        self.d.click('#stBack')
+        self.d.clip_fail(False)
+
+    def typed(self, title):
+        """在表單上打字並做記號；回傳「輸入框是不是同一個、字還在不在」的取值函式。"""
+        self.d.fill('#fTitle', title)
+        self.d.fill('#fBody', title + ' 的內容')
+        self.d.mark('#fTitle')
+        return lambda: [self.d.marked('#fTitle'), self.d.value('#fTitle'), self.d.value('#fBody')]
+
+    def post_by_id(self, pid):
+        return next(x for x in self.server_posts() if x['id'] == pid)
+
+    def probe_save_other_draft(self):
+        """甲儲存中 → 取消 → 編輯乙打到一半 → 甲存成功：乙不能被清掉或重畫。"""
+        pa, pb = self.on_posts()
+        for reload_ok in (True, False):
+            title_a, title_b = '甲改過 %d %d' % (self.seed, reload_ok), '乙打到一半 %d %d' % (self.seed, reload_ok)
+            old_b = self.post_by_id(pb['id'])['title']
+            label = '甲存成功時正在編輯乙' + ('' if reload_ok else '（清單重抓失敗）')
+            self.open_posts()
+            self.edit_row(pa)
+            self.d.fill('#fTitle', title_a)
+            self.d.hold('savePost')
+            self.d.click('#fSave')
+            self.d.click('#fCancel')
+            self.edit_row(pb)
+            state = self.typed(title_b)
+            if not reload_ok:
+                self.d.fail('adminData')
+            self.d.release()
+            want = '剛才那則已儲存' + ('' if reload_ok else '，但清單沒有更新成功，請重新整理')
+            self.eq(label + '：提示講明是剛才那則', self.toasts()[-1:], [want])
+            if not self.eq(label + '：乙的表單沒被清掉或重畫', state(), [True, title_b, title_b + ' 的內容']):
+                return
+            self.eq(label + '：乙可以存、伺服器上甲已改而乙未改',
+                    [self.d.disabled('#fSave'), self.post_by_id(pa['id'])['title'], self.post_by_id(pb['id'])['title']], [False, title_a, old_b])
+            pa['title'] = title_a
+            if not reload_ok:
+                self.d.fail(None)
+                continue
+            self.d.click('#fCancel')
+            self.check(label + '：回清單看得到甲的新標題', any(title_a in r['title'] for r in self.obs()['rows']), [r['title'] for r in self.obs()['rows']][:5])
+
+    def probe_save_left_list(self):
+        """甲儲存中 → 取消 → 在清單點開乙的面板 → 甲存成功：不跳頁。"""
+        pa, pb = self.on_posts()
+        self.open_posts()
+        self.edit_row(pa)
+        self.d.hold('savePost')
+        self.d.click('#fSave')
+        self.d.click('#fCancel')
+        self.open_row(pb['id'])
+        self.d.release()
+        o = self.obs()
+        self.eq('甲存成功時在看乙的面板：面板不收、提示講明是剛才那則',
+                [o['kind'], [r['id'] for r in o['rows'] if r['sel']], self.toasts()[-1:]], ['posts', [pb['id']], ['剛才那則已儲存']])
+
+    def probe_save_same_again(self):
+        """甲儲存中 → 取消 → 又點開甲（舊內容）→ 甲存成功：舊草稿要清掉，免得蓋回剛存的附件。"""
+        self.files_tmp()
+        pa = self.on_posts()[0]
+        names = [f['name'] for f in pa['files']] + [os.path.basename(self.pdfs[0])]
+        self.open_posts()
+        self.edit_row(pa)
+        self.d.upload(self.pdfs[:1])
+        self.d.hold('savePost')
+        self.d.click('#fSave')
+        self.d.click('#fCancel')
+        self.edit_row(pa)
+        self.d.release()
+        self.eq('同一則又點開、前一次存成功：舊草稿清掉、附件是剛存的、提示講明是剛才那則',
+                [self.obs()['kind'], self.server_files(pa['id']), self.toasts()[-1:]], ['posts', names, ['剛才那則已儲存']])
+        pa['files'] = self.post_by_id(pa['id'])['files']
+
+    def probe_remove_while_saving(self):
+        pa = next(x for x in self.W.listing('on') if x['files'])
+        names = [f['name'] for f in pa['files']]
+        self.open_posts()
+        self.edit_row(pa)
+        self.d.hold('savePost', fail=True)
+        self.d.click('#fSave')
+        self.eq('儲存中：移除鈕停用', self.d.disabled('[data-rmf="0"]'), True)
+        self.d.force('[data-rmf="0"]')
+        self.eq('儲存中按移除：畫面附件不變', self.obs()['form']['files'], names)
+        if not self.d.standalone:
+            self.check('儲存中「＋ 加檔案」變灰', len(names) >= 5 or self.d.opacity('.bf-add') < 1, '沒變灰')
+        self.d.release()
+        self.toasts()
+        self.eq('存檔失敗後：移除鈕恢復可按', self.d.disabled('[data-rmf="0"]'), False)
+
+    def probe_standalone_saving_redraw(self):
+        """獨立版儲存中切分頁鈕重畫表單：移除、加檔案、儲存都還是停用。"""
+        pa = next(x for x in self.W.listing('on') if x['files'] and len(x['files']) < 5)
+        self.d.open('standalone', self.admin_token())
+        self.d.click('[data-ed="%s"]' % pa['id'])
+        self.d.hold('savePost')
+        self.d.click('#fSave')
+        self.d.click('[data-at="new"]')
+        self.eq('獨立版・儲存中重畫表單：仍停用', [self.d.disabled(x) for x in ('#fSave', '#fFile', '[data-rmf="0"]')], [True, True, True])
+        self.d.release()
+        self.toasts()
+
+    def probe_standalone_tab_back(self):
+        p, who = self.unsigned_post()
+        self.d.open('standalone', self.admin_token())
+        self.d.click('[data-rx="%s"]' % p['id'])
+        self.d.click('[data-at="new"]')
+        self.sign(p, who)
+        self.d.click('[data-at="posts"]')
+        self.eq('獨立版・切到新增公告再切回：回條重抓', self.row_names(), self.expect_names(p))
+
+    def probe_standalone_reload_while_typing(self):
+        """獨立版：置頂後馬上切去新增公告打字，清單重抓回來不能把輸入框換掉。"""
+        p = self.on_posts()[0]
+        self.d.open('standalone', self.admin_token())
+        self.d.hold('adminData', reply=True)
+        self.d.click('[data-pin="%s"]' % p['id'])
+        self.d.click('[data-at="new"]')
+        state = self.typed('打到一半 %d' % self.seed)
+        self.d.release()
+        self.toasts()
+        self.eq('獨立版・打字中清單重抓回來：輸入框沒被重畫', state(), [True, '打到一半 %d' % self.seed, '打到一半 %d 的內容' % self.seed])
+        p['pinned'] = self.post_by_id(p['id'])['pinned']
+
     def probe_double_save_new(self):
         """新增：存檔途中、存完清單還沒重抓回來，都不能再送。"""
         self.files_tmp()
@@ -790,11 +942,8 @@ class Flow(object):
             self.d.wait_toast() if held == 'adminData' else None
             self.eq('新增・%s：上架鈕停用' % label, self.d.disabled('#fSave'), True)
             self.d.force('#fSave')
-            if held == 'savePost':                      # 途中重畫表單（按移除）：新畫出來的鈕也要停用
+            if held == 'savePost':                      # 途中重畫表單的情況在 probe_standalone_saving_redraw
                 self.eq('新增・儲存中不收新附件', self.d.disabled('#fFile'), True)
-                self.d.click('[data-rmf="0"]')
-                self.eq('新增・途中重畫表單：上架鈕與加檔案仍停用', [self.d.disabled('#fSave'), self.d.disabled('#fFile')], [True, True])
-                self.d.force('#fSave')
             self.eq('新增・%s：重複觸發不再送出' % label, self.d.requests('savePost') - n0, 1)
             self.d.release()
             self.toasts()
@@ -885,13 +1034,15 @@ class Flow(object):
     # ---------- 全部 ----------
     def probes(self):
         # 會比對整份清單的放前面（後面幾項存公告，測試端的應有狀態不逐一同步）
-        todo = [self.probe_stale_receipts, self.probe_late_reply, self.probe_reopen_receipts, self.probe_receipts_fail,
-                self.probe_reload_order, self.probe_upload_pending_new, self.probe_upload_switch, self.probe_double_save_new,
-                self.probe_save_error, self.probe_leave_error, self.probe_double_save_edit, self.probe_reload_fail,
-                self.probe_reload_fail_new]
+        todo = [self.probe_stale_receipts, self.probe_late_reply, self.probe_reopen_receipts, self.probe_copy_stale,
+                self.probe_receipts_fail, self.probe_reload_order, self.probe_upload_pending_new, self.probe_upload_switch,
+                self.probe_double_save_new, self.probe_save_error, self.probe_leave_error, self.probe_save_other_draft,
+                self.probe_save_left_list, self.probe_save_same_again, self.probe_remove_while_saving,
+                self.probe_double_save_edit, self.probe_reload_fail, self.probe_reload_fail_new]
         if self.d.standalone:          # 獨立網址與故意餵壞資料的只跑假 DOM
-            todo += [self.probe_standalone, self.probe_standalone_reopen, self.probe_stale_form, self.probe_render_throws,
-                     self.probe_standalone_edit_reload_fail]
+            todo += [self.probe_standalone, self.probe_standalone_reopen, self.probe_standalone_tab_back,
+                     self.probe_standalone_saving_redraw, self.probe_standalone_reload_while_typing, self.probe_stale_form,
+                     self.probe_render_throws, self.probe_standalone_edit_reload_fail]
         for fn in todo:
             try:
                 fn()

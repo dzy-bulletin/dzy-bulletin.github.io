@@ -120,6 +120,10 @@ class DomDriver(object):
     def fail(self, action): self.cmd(op='fail', action=action)
     def hold(self, action, reply=False, fail=False): self.cmd(op='hold', action=action, reply=reply, fail=fail)
     def poison(self, action, data): self.cmd(op='poison', action=action, data=data)
+    def advance(self, ms): self.cmd(op='advance', ms=ms)
+    def mark(self, sel): self.cmd(op='mark', sel=sel)
+    def marked(self, sel): return self.cmd(op='marked', sel=sel)
+    def value(self, sel): return self.cmd(op='value', sel=sel)
     def release(self): self.cmd(op='release')
     def force(self, sel): self.cmd(op='force', sel=sel)
     def disabled(self, sel): return self.cmd(op='disabled', sel=sel)
@@ -164,6 +168,8 @@ def run_no_browser(seed0, seeds, flows):
     QUIET = True
     print('非瀏覽器驗證｜起始種子 %d｜資料＋API 對照 %d 個種子、假 DOM 操作流程 %d 個種子｜今天 %s' % (seed0, seeds, flows, TODAY))
     shapes, t0, bad_seeds = {}, time.time(), []
+    with open(os.path.join(ROOT, 'css', 'app.css'), encoding='utf-8') as f:      # 假 DOM 不算版面，停用樣式直接查 CSS
+        check('「＋ 加檔案」停用時有變灰的樣式', re.search(r'\.bf-file:disabled\s*\+\s*\.bf-add\s*\{[^}]*opacity', f.read()), 'css/app.css 找不到')
     with Server() as server:
         drv = DomDriver(server)
         try:
@@ -409,6 +415,22 @@ class PwDriver(object):
     def disabled(self, sel):
         self.idle()
         return self._loc(sel).evaluate('e => !!e.disabled')
+
+    def advance(self, ms):
+        self.real_frame().evaluate("""ms => { if (window.__skew === undefined) { const n = Date.now.bind(Date); window.__skew = 0; Date.now = () => n() + window.__skew; }
+          window.__skew += ms; }""", ms)
+
+    def mark(self, sel): self._loc(sel).evaluate('e => { e.probeMark = true; }')
+
+    def value(self, sel):
+        self.idle()
+        return self._loc(sel).evaluate('e => e.value')
+
+    def marked(self, sel):
+        self.idle()
+        return self._loc(sel).evaluate('e => !!e.probeMark')
+
+    def opacity(self, sel): return float(self._loc(sel).evaluate('e => getComputedStyle(e).opacity'))
 
     def requests(self, action):
         self.idle()
