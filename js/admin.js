@@ -719,6 +719,9 @@ var Admin = (function () {
    *     改寫卡超過 10 分鐘後才成功           —         —                 已清掉    —
    *     手動複製畫面到期後按複製（寫提示）   無        已清掉            已清掉    已清掉
    *     補寫被拒                             —         待補寫            —         —
+   *     改寫／補寫的寫入被拒當下（能不能走   不寫      額度還有且沒有另  不寫      不寫
+   *     傳統複製）                                     一次複製在路上才寫
+   *     另一次複製還在路上時發現舊名單       —         先不送改寫；那次沒成才補寫，成了就回到「無」
    *     補寫額度用完（left 歸零；left 只減   —         過期              —         —
    *     不增）
    *     有複製正在寫的時候點畫面／回到頁面   無        待補寫（略過）    過期      已清掉
@@ -735,11 +738,20 @@ var Admin = (function () {
     late: '剛才那次複製太晚完成，名單已經不能用：剪貼簿已換成提示文字。請回到公告再按一次複製。',
     done: '已清掉剪貼簿裡的舊名單'
   });
-  var copying = 0, spoil = null, watching = false;           // copying＝正在寫進剪貼簿的正常內容筆數
+  var copying = 0, copySeq = 0, spoil = null, watching = false;   // copying＝正在寫進剪貼簿的正常內容筆數；copySeq＝第幾次按複製
+  /* 所有由程式寫剪貼簿的路都走這裡。writeText 送出後收不回來；被拒後要改走傳統複製的那一刻，一律用 still 再問一次，
+   * 正常內容另外要求「之後沒有又按別的複製」。回 null＝這份不能用了、沒寫；回 undefined＝被後來的複製取代、不用再提 */
   function copyText(t, still) {
-    if (t === EXPIRED_TEXT) return writeClip(t);
+    if (t === EXPIRED_TEXT) return writeClip(t, still);
+    var n = ++copySeq;
+    var latest = function () { return n === copySeq && (!still || still()); };
     copying++;
-    return writeClip(t, still).then(function (ok) { copying--; if (ok) endSpoil(); return ok; });   // 寫成功＝舊的已被蓋掉
+    return writeClip(t, latest).then(function (ok) {
+      copying--;
+      if (ok) endSpoil();                                        // 寫成功＝舊的已被蓋掉
+      else if (!copying && spoil && spoil.deferred) { spoil.deferred = false; retrySpoil(); }   // 讓路的補寫現在補上
+      return !ok && n !== copySeq ? undefined : ok;
+    });
   }
   function writeClip(t, still) {
     if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(t).then(function () { return true; }, function () { return still && !still() ? null : legacyCopy(t); });
@@ -852,10 +864,17 @@ var Admin = (function () {
     showSpoil();
     saveSpoil();
     watchSpoil();
-    writeSpoil(job, 'late');
+    // 另一次複製還在路上：現在送改寫會排在它後面、把新內容蓋掉。等它：成功就沒事了，沒成再補寫
+    if (copying) job.deferred = true; else writeSpoil(job, 'late');
   }
   function writeSpoil(job, done) {
-    copyText(EXPIRED_TEXT).then(function (ok) {
+    // 寫入被拒、要改走傳統複製的那一刻：還是同一份工作、沒按知道了或補寫成功、額度還有、沒有另一次複製在路上
+    var still = function () {
+      charge();
+      if (copying) job.deferred = true;
+      return spoil === job && job.state === 'pending' && !copying;
+    };
+    copyText(EXPIRED_TEXT, still).then(function (ok) {
       if (spoil !== job || job.state === 'cleared') return;  // 期間有新的成功複製、按了「知道了」、又有新的舊名單，或別次已經補寫成功
       if (ok) return cleared(job, done);
       saveSpoil();
@@ -884,7 +903,7 @@ var Admin = (function () {
       '<div id="codeVal" style="font-size:calc(2.2rem * var(--fz));font-weight:700;letter-spacing:.3em;text-align:center;margin:8px 0">' + esc(d.code) + '</div>' +
       '<div class="hint" style="margin:0 0 10px">' + until + ' 前有效、只能用一次，輸錯 3 次作廢。<b>這組碼只顯示這一次</b>，關掉就看不到了（忘了就再產生一組，舊的會作廢）。請只告訴本人。</div>' +
       '<button class="btn primary" id="cdCopy">複製給同仁的訊息</button></div>');
-    s.querySelector('#cdCopy').onclick = function () { copyText(msg).then(function (ok) { if (ok) UI.toast('已複製，請私訊給本人'); else showText(msg); }); };
+    s.querySelector('#cdCopy').onclick = function () { copyText(msg).then(function (ok) { if (ok === undefined) return; if (ok) UI.toast('已複製，請私訊給本人'); else showText(msg); }); };
     s.querySelector('#cdBack').onclick = function () { a.dirty = true; load(true); };
   }
 
@@ -979,6 +998,7 @@ var Admin = (function () {
         copyText(text, valid).then(function (ok) {
           clearTimeout(slow);
           if (noted) slowCopy(-1);
+          if (ok === undefined) return;                         // 之後又按了別的複製：讓那一次說話
           if (ok && !valid()) {                                 // 已寫進剪貼簿但不能用了
             spoilCopy();
             if (here()) { forgetReceipts(p.id); keepY(render); }

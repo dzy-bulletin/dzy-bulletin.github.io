@@ -2201,6 +2201,142 @@ class Flow(object):
             self.eq(tag + '：有額度才補寫', self.d.clip_get() == EXPIRED_TEXT, rec.get('state') == 'pending')
         self.d.clip_fail(False)
 
+    # ----- 寫入被拒當下：改走傳統複製前要重新檢查 -----
+    def probe_reject_gate(self):
+        p = self.listed_post()
+        if not p:
+            return
+        minute, other = 60000, '（別處複製的東西）'
+        cp = '[data-cp="%s"]' % p['id']
+
+        def stuck():
+            """舊名單已寫進去、面板已關，改寫那次卡住。"""
+            self.d.storage_break(False)
+            self.d.clip_fail(False)
+            self.open_posts()
+            self.open_row(p['id'])
+            self.d.clip_hang(True)
+            self.d.click(cp)
+            self.close_panel()
+            self.d.clip_accept()
+
+        def reject_with_legacy():
+            self.d.clip_hang(True, True)                        # 傳統複製可用
+            self.d.clip_reject()
+            self.d.clip_hang(False)
+
+        stuck()
+        self.d.clip_hang(False)
+        self.d.click('.copy-warn button')
+        self.d.clip_set(other)
+        reject_with_legacy()
+        self.eq('改寫卡著時按知道了，之後被拒：剪貼簿不動、沒有警告', [self.d.clip_get(), self.warns()], [other, []])
+
+        stuck()
+        self.d.clip_hang(False)
+        self.open_row(p['id'])
+        new = self.copy_now(p)
+        self.check('（前提）新名單複製成功', new not in ('', EXPIRED_TEXT) and not self.warns(), (new[:30], self.warns()))
+        reject_with_legacy()
+        self.eq('改寫卡著時另一次複製成功，之後被拒：新名單留著', [self.d.clip_get(), self.warns()], [new, []])
+
+        for minutes in (12, 30):                                # 首次改寫卡很久
+            stuck()
+            self.d.advance(minutes * minute)
+            self.d.clip_set(other)
+            reject_with_legacy()
+            self.eq('首次改寫卡 %d 分才被拒：不寫、警告留著' % minutes, [self.d.clip_get(), self.warns()], [other, [self.MAYBE_OLD]])
+
+        stuck()                                                 # 第 9 分發出的補寫卡 30 分
+        self.to_pending_retry(9 * minute)
+        self.d.advance(30 * minute)
+        self.d.clip_set(other)
+        reject_with_legacy()
+        self.eq('第 9 分的補寫卡 30 分才被拒：不寫、警告留著', [self.d.clip_get(), self.warns()], [other, [self.MAYBE_OLD]])
+
+        stuck()                                                 # 對照：額度還有，被拒後傳統複製照做
+        self.d.advance(9 * minute)
+        self.d.clip_set(other)
+        reject_with_legacy()
+        self.eq('首次改寫卡 9 分才被拒（額度還有）：傳統複製寫提示', [self.d.clip_get(), self.shown()], [EXPIRED_TEXT, 'cleared'])
+
+        # 改寫卡著時又按了一次複製、還沒結果：改寫這時被拒，不可寫
+        for second in ('成功', '沒成'):
+            stuck()
+            self.open_row(p['id'])
+            self.d.click(cp)                                    # 第二次複製排在改寫後面
+            self.d.clip_set(other)
+            self.d.clip_hang(True, True)
+            self.d.clip_reject(first=True)                      # 只有改寫被拒
+            self.eq('另一次複製在路上時改寫被拒（之後%s）：先不寫' % second, [self.d.clip_get(), self.warns()], [other, [self.MAYBE_OLD]])
+            self.d.clip_hang(False)
+            if second == '成功':
+                self.d.clip_accept()
+                self.check('　那次成功：剪貼簿是新名單、沒有警告', self.d.clip_get() not in (other, EXPIRED_TEXT) and not self.warns(), (self.d.clip_get()[:30], self.warns()))
+            else:
+                self.d.clip_reject()
+                self.eq('　那次沒成：補寫補上', [self.d.clip_get(), self.shown()], [EXPIRED_TEXT, 'cleared'])
+
+        # 晚成功發現舊名單時，另一次複製已經在路上：改寫不可排在它後面蓋掉它
+        q = next((x for x in self.server_on() if x['id'] != p['id']), None)
+        if q:
+            cq = '[data-cp="%s"]' % q['id']
+            for second in ('成功', '沒成'):
+                self.d.clip_fail(False)
+                self.open_posts()
+                self.open_row(p['id'])
+                self.d.clip_hang(True)
+                self.d.click(cp)
+                self.open_row(q['id'])
+                self.d.click(cq)
+                self.d.clip_accept(first=True)                  # 第一次晚成功（人已離開那一則）
+                self.eq('另一次在路上時發現舊名單（之後%s）：有警告' % second, self.warns(), [self.MAYBE_OLD])
+                if second == '成功':
+                    self.d.clip_accept()
+                    new = self.d.clip_get()
+                    self.d.clip_accept()                        # 若有排在後面的改寫，這裡會蓋掉新名單
+                    self.d.clip_hang(False)
+                    self.check('　那次成功：新名單留著、沒有警告', new != EXPIRED_TEXT and self.d.clip_get() == new and not self.warns(), (self.d.clip_get()[:30], self.warns()))
+                else:
+                    self.d.clip_hang(False)
+                    self.d.clip_reject()
+                    self.eq('　那次沒成：補寫舊名單', [self.d.clip_get(), self.shown()], [EXPIRED_TEXT, 'cleared'])
+
+        # 同一則連按兩次都卡住再一起被拒：只有後按的那次走傳統複製、只報一次
+        self.d.clip_fail(False)
+        self.open_posts()
+        self.open_row(p['id'])
+        self.d.clip_hang(True)
+        self.d.click(cp)
+        self.d.click(cp)
+        self.toasts()
+        reject_with_legacy()
+        self.eq('連按兩次都被拒：只報一次已複製', [t for t in self.toasts() if '複製' in t], ['已複製，可以貼到 LINE 群組'])
+
+        # 啟用碼訊息：卡著時名單複製成功，之後那次被拒不可蓋掉名單
+        self.d.open('standalone', self.admin_token())
+        self.d.click('[data-at="staff"]')
+        self.d.click('[data-ic]' if self.d.texts('[data-ic]') else '[data-rp]')
+        self.d.clip_hang(True)
+        self.d.click('#cdCopy')
+        self.d.clip_hang(False)
+        self.d.click('#cdBack')
+        self.d.click('[data-at="posts"]')
+        self.d.click('[data-rx="%s"]' % p['id'])
+        new = self.copy_now(p)
+        reject_with_legacy()
+        self.eq('啟用碼那次卡著、名單已複製成功、之後被拒：名單留著、不跳手動畫面',
+                [self.d.clip_get(), self.d.texts('#stBack'), [t for t in self.toasts() if '複製' in t]], [new, [], []])
+        self.d.clip_fail(False)
+
+    def to_pending_retry(self, after):
+        """首次改寫被拒後過 after 毫秒，觸發一次補寫並讓它卡住。"""
+        self.d.clip_hang(True)
+        self.d.clip_reject()                                    # stuck() 留下的首次改寫
+        self.d.clip_fail(False)
+        self.d.advance(after)
+        self.d.win_focus()
+
     def probe_proto_ext(self):
         """副檔名是物件原型鍵：照「只接受 Word／PDF／Excel」擋下，不送上傳。"""
         self.files_tmp()
@@ -2987,7 +3123,7 @@ class Flow(object):
             # 這幾項拿測試端的應有狀態比對名單，要排在會改伺服器資料的項目前面
             at = todo.index(self.probe_bad_upload) + 1
             todo[at:at] = [self.probe_copy_clock, self.probe_copy_left, self.probe_copy_slow, self.probe_manual_expire, self.probe_fuzz_rows,
-                           self.probe_slow_receipts, self.probe_spoil_retry, self.probe_spoil_expiry, self.probe_warn_table, self.probe_slow_rewrite, self.probe_warn_reload, self.probe_budget, self.probe_proto_ext]
+                           self.probe_slow_receipts, self.probe_spoil_retry, self.probe_spoil_expiry, self.probe_warn_table, self.probe_slow_rewrite, self.probe_warn_reload, self.probe_budget, self.probe_reject_gate, self.probe_proto_ext]
             todo += [self.probe_render_state, self.probe_proto_keys]     # proto_keys 會換掉整組資料，放最後
         for fn in todo:
             try:

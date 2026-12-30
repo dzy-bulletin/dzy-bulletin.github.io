@@ -323,8 +323,9 @@ async function handle(c) {
   else if (c.op === 'clipGet') { await idle(); return S.clip; }
   else if (c.op === 'clipFail') S.clipFail = c.on;
   else if (c.op === 'clipHang') { S.clipHang = c.on; S.legacyOk = c.on && c.legacy; }
-  else if (c.op === 'clipReject') S.clipWaiting.splice(0).forEach((w) => w.no(new Error('擋')));
-  else if (c.op === 'clipAccept') S.clipWaiting.splice(0).forEach((w) => w.ok());
+  // first＝只讓最早送出、還在等的那一筆有結果
+  else if (c.op === 'clipReject') S.clipWaiting.splice(0, c.first ? 1 : Infinity).forEach((w) => w.no(new Error('擋')));
+  else if (c.op === 'clipAccept') S.clipWaiting.splice(0, c.first ? 1 : Infinity).forEach((w) => w.ok());
   else if (c.op === 'fail') { S.fail = c.action; S.failCode = c.code; }
   else if (c.op === 'hold') { S.hold = c.action; S.holdReply = !!c.reply; S.holdFail = !!c.fail; S.holdCode = c.code; S.holdLost = !!c.lost; S.holdLate = !!c.late; }
   else if (c.op === 'poison') S.poison = { action: c.action, data: c.data, raw: c.raw };
