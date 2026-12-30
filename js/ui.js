@@ -4,13 +4,15 @@ var UI = (function () {
   var $ = function (id) { return document.getElementById(id); };
   var locked = false;
 
+  // 轉不成字串的東西（例如後端回了 {"toString":null}）當空字串：畫面函式不能因為一個值丟例外
+  function text(s) { try { return String(s == null ? '' : s); } catch (e) { return ''; } }
   function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+    return text(s).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
     });
   }
   function toast(t) {
-    var el = $('toast'); el.textContent = t; el.classList.add('show');
+    var el = $('toast'); el.textContent = text(t); el.classList.add('show');
     clearTimeout(toast._t); toast._t = setTimeout(function () { el.classList.remove('show'); }, 2000);
   }
   // 面板：lock=true 時點遮罩不會關

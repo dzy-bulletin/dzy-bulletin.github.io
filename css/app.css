@@ -326,6 +326,9 @@ textarea.inp{min-height:120px;resize:vertical}
 .ask-box h2{font-size:calc(17px * var(--fz));margin:0 0 8px}
 .ask-box ul{margin:4px 0 10px;padding-left:20px}
 .ask-acts{display:flex;flex-direction:column;gap:8px;margin-top:12px}
+/* 複製名單的警告：要按「知道了」才收 */
+.copy-warn{position:fixed;left:12px;right:12px;bottom:72px;margin:0 auto;max-width:520px;z-index:85;display:flex;align-items:center;gap:10px;background:#fff4d6;color:#6b4e00;border:1px solid #e3c46a;border-radius:14px;padding:12px 14px;box-shadow:0 8px 28px rgba(0,0,0,.2);font-size:calc(14px * var(--fz));font-weight:700}
+.copy-warn span{flex:1}
 .bf-tg{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:16px;padding:12px 0;border-top:1px solid #f0f0f2;border-bottom:1px solid #f0f0f2;cursor:pointer}
 .bf-tg b{display:block;font-size:calc(16px * var(--fz))}
 .bf-tg small{display:block;color:var(--sub);font-size:calc(13px * var(--fz))}

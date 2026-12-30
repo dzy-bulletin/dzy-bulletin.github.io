@@ -26,7 +26,7 @@ WAIT_EDIT = '這則上一次儲存的結果還沒確定，先不開放編輯。�
 WAIT_ACT = '這則上一次儲存的結果還沒確定，請稍後再按一次'
 IN_FLIGHT = '這則還在儲存中，請等結果出來再按一次'
 NEW_CONFIRMED = '上一次按上架的公告已確認建立。請先到清單確認，還要再新增一則就再按一次'
-OLD_COPY = '剛才複製到的是超過 5 分鐘的舊名單，請不要貼出，再按一次複製'
+EXPIRED_TEXT = '未簽名名單已過期，請回公告管理重新複製'
 NEW_EXPIRED = '上一次按上架的結果一直沒有確定。請先到清單確認有沒有那一則，要新增就再按一次'
 OTHER_LOGIN = '上一次按儲存的結果還沒確定（重新載入或換人登入前送出的），約 %d 分鐘後再操作'
 DECLINED = '先不存入。約 %d 分鐘後再操作，屆時以清單為準'
@@ -535,6 +535,25 @@ class Flow(object):
     def sign(self, p, who):
         self.api('/__addRead', {'postId': p['id'], 'staffId': who['id']})
         self.W.reads.append({'postId': p['id'], 'staffId': who['id'], 'at': X.SIG_AT, 'sig': True})
+
+    def listed_post(self):
+        """伺服器上現在上架中的公告（前面的項目可能改過資料，不靠測試端的應有狀態）；沒有就回 None。"""
+        return next(iter(self.server_on()), None)
+
+    def copy_now(self, p):
+        """按一次複製（名單還新、剪貼簿正常），回傳複製到的文字。"""
+        self.d.clip_set('')
+        self.d.click('[data-cp="%s"]' % p['id'])
+        text = self.d.clip_get()
+        self.toasts()
+        return text
+
+    def sign_if_any(self, p):
+        """還有沒簽的人就讓一位簽掉（名單因此跟手上的不同）。"""
+        ids = set(r['staffId'] for r in self.W.reads if r['postId'] == p['id'])
+        who = next((s for s in self.W.targets(p) if s['id'] not in ids), None)
+        if who:
+            self.sign(p, who)
 
     def toggle_pin(self, p):
         self.d.click('[data-pin="%s"]' % p['id'])
@@ -1594,6 +1613,345 @@ class Flow(object):
         self.eq('正常編輯、置頂、下架的請求順序', self.d.log()[n0:],
                 ['savePost', 'adminData', 'receipts', 'setPinned', 'adminData', 'receipts', 'setPublished', 'adminData'])
 
+    # ----- 資料多舊了：時鐘往回調、往前調（或睡眠）都要算舊 -----
+    def probe_copy_clock(self):
+        note = ['名單超過 5 分鐘，已重新讀取，請再按一次複製']
+        for label, steps in (('過了 6 分鐘又把時鐘往回調 4 分鐘', (('advance', 360000), ('wall', -240000))),
+                             ('時鐘往前調 10 分鐘（睡眠醒來單調時鐘沒走也一樣）', (('wall', 600000),))):
+            p = self.listed_post()
+            if not p:
+                return
+            self.open_posts()
+            self.open_row(p['id'])
+            self.sign_if_any(p)
+            for op, ms in steps:
+                getattr(self.d, op)(ms)
+            self.d.clip_set('（原本的東西）')
+            self.d.click('[data-cp="%s"]' % p['id'])
+            self.eq(label + '：不複製舊名單、重讀', [self.d.clip_get(), self.toasts()[-1:]], ['（原本的東西）', note])
+            self.eq(label + '：重讀後再按就複製得到', self.copy_now(p)[:1], '「')
+
+    # ----- 剪貼簿晚成功、手動複製停太久 -----
+    def warns(self):
+        return self.d.texts('.copy-warn span')
+
+    def probe_copy_left(self):
+        """剪貼簿晚成功時名單已不能用（太舊、人走了、關面板、清單換了）：改寫成提示文字、警告不自己消失。"""
+        def leave_other(p):
+            other = next(x for x in self.server_on() if x['id'] != p['id'])
+            self.open_row(other['id'])
+
+        def old_and_left(p):
+            self.d.advance(2000)
+            leave_other(p)
+        ways = [('換看別則又超過 5 分鐘', 299000, old_and_left), ('換看別則（還沒超過 5 分鐘）', 0, leave_other),
+                ('關掉面板', 0, lambda p: self.close_panel()), ('去編輯', 0, lambda p: self.d.click('[data-ed="%s"]' % p['id'])),
+                ('清單重抓、名單換一份', 0, self.toggle_pin)]
+        for label, wait, leave in ways:
+            p = self.listed_post()
+            if not p or (label.startswith('換看') and len(self.server_on()) < 2):
+                continue
+            cp = '[data-cp="%s"]' % p['id']
+            self.open_posts()
+            self.open_row(p['id'])
+            self.d.advance(wait)
+            self.d.clip_hang(True)
+            self.d.click(cp)
+            leave(p)
+            self.sign_if_any(p)
+            self.d.clip_accept()                      # 原本那次寫進去了；改寫的那次也卡住
+            self.eq(label + '：晚成功先警告不要貼上', ['請不要貼上' in ''.join(self.warns()), self.toasts()[-1:] != ['已複製，可以貼到 LINE 群組']], [True, True])
+            self.d.clip_accept()
+            self.eq(label + '：剪貼簿改成提示文字', [self.d.clip_get(), '已換成提示文字' in ''.join(self.warns())], [EXPIRED_TEXT, True])
+            self.d.advance(60000)
+            self.eq(label + '：警告不會自己消失', len(self.warns()), 1)
+            self.d.click('.copy-warn button')
+            self.eq(label + '：按知道了才收', self.warns(), [])
+            self.d.clip_hang(False)
+
+        p = self.listed_post()                        # 改寫也失敗
+        if not p:
+            return
+        cp = '[data-cp="%s"]' % p['id']
+        self.open_posts()
+        self.open_row(p['id'])
+        self.d.clip_hang(True)
+        self.d.click(cp)
+        self.close_panel()
+        self.d.clip_accept()
+        self.d.clip_reject()
+        self.eq('改寫也失敗：警告講明剪貼簿裡可能是舊名單', self.warns(), ['剪貼簿裡可能是舊名單，請不要貼上。請回到公告再按一次複製。'])
+        self.d.clip_hang(False)
+
+    def probe_copy_slow(self):
+        """超過 10 秒還沒結果先講；之後成功仍照同一套檢查。"""
+        p = self.listed_post()
+        if not p:
+            return
+        cp = '[data-cp="%s"]' % p['id']
+        self.open_posts()
+        self.open_row(p['id'])
+        want = self.copy_now(p)
+        self.d.clip_set('')
+        self.d.clip_hang(True)
+        self.d.click(cp)
+        self.d.advance(9000)
+        self.eq('9 秒：還不提示', self.warns(), [])
+        self.d.advance(2000)
+        self.eq('超過 10 秒：講明還沒完成', ['複製還沒完成' in ''.join(self.warns())], [True])
+        self.d.clip_accept()
+        self.eq('之後成功且名單仍可用：已複製、警告收掉', [self.toasts()[-1:], self.warns(), self.d.clip_get()], [['已複製，可以貼到 LINE 群組'], [], want])
+        self.d.click(cp)
+        self.d.advance(11000)
+        self.d.advance(301000)
+        self.d.clip_accept()
+        self.d.clip_accept()
+        self.eq('提示過之後拖過 5 分鐘才成功：改寫成提示文字', self.d.clip_get(), EXPIRED_TEXT)
+        self.d.clip_hang(False)
+        self.eq('剪貼簿晚成功重讀後：再按就複製得到', self.copy_now(p)[:1], '「')
+
+    def probe_manual_expire(self):
+        """手動複製畫面停超過 5 分鐘：文字收掉；複製當下也再查一次。"""
+        p = self.listed_post()
+        if not p:
+            return
+        cp = '[data-cp="%s"]' % p['id']
+        for label, op, ms in (('停了超過 5 分鐘', 'advance', 302000), ('睡眠醒來（計時器還沒跑）', 'wall', 360000)):
+            self.open_posts()
+            self.open_row(p['id'])
+            self.d.clip_fail(True)
+            self.d.click(cp)
+            self.d.copy_event()
+            self.eq(label + '・剛開時複製：就是名單', [self.d.clip_get(), self.d.clip_get()[:1]], [self.obs().get('manual'), '「'])
+            getattr(self.d, op)(ms)
+            if op == 'advance':
+                self.eq(label + '：畫面文字收掉', self.obs().get('manual'), EXPIRED_TEXT)
+            self.d.clip_set('（原本的東西）')
+            self.d.copy_event()
+            self.eq(label + '：複製到的是提示文字', [self.d.clip_get(), self.obs().get('manual')], [EXPIRED_TEXT, EXPIRED_TEXT])
+            self.d.clip_fail(False)
+
+    # ----- 壞資料（整類）：欄位型別不對整份不收；漏網的由重畫保護退回 -----
+    BAD_TYPED = [{}, {'toString': None}, {'valueOf': None, 'toString': None}, [None]]      # 任何欄位放這幾種都必須整份不收
+    BAD_OTHER = [None, [], 123, 1.5, True, 'x' * 100000, '__DEL__', {'toString': 1}]
+    FUZZ = int(os.environ.get('E2E_FUZZ') or 1)     # 隨機壞資料的組數倍率
+
+    def mutate(self, doc, path, value):
+        doc = json.loads(json.dumps(doc))
+        x = doc
+        for k in path[:-1]:
+            x = x[k]
+        if value == '__DEL__':
+            if isinstance(x, dict):
+                x.pop(path[-1], None)
+            else:
+                del x[path[-1]]
+        else:
+            x[path[-1]] = value
+        return doc
+
+    def paths(self, data):
+        out = [('today',), ('posts',), ('staff',), ('quota',), ('staffSource',)]
+        if data.get('quota'):
+            out += [('quota', 'usage'), ('quota', 'limit')]
+        for i, p in enumerate(data['posts']):
+            out += [('posts', i)] + [('posts', i, f) for f in ('id', 'title', 'body', 'units', 'publishOn', 'expiresOn', 'pinned', 'published', 'offOn', 'files', 'status', 'readCount', 'targetCount')]
+            out += [('posts', i, 'units', 0), ('posts', i, 'status', 'state')] if p['units'] else [('posts', i, 'status', 'state')]
+            if p['status']['state'] == 'off':
+                out += [('posts', i, 'status', 'offDate'), ('posts', i, 'status', 'month')]
+            if p['files']:
+                out += [('posts', i, 'files', 0)] + [('posts', i, 'files', 0, f) for f in ('id', 'name', 'type', 'size')]
+        for j in range(min(3, len(data['staff']))):
+            out += [('staff', j)] + [('staff', j, f) for f in ('id', 'name', 'unit', 'store')]
+        return out
+
+    def quiet(self, label, detail=''):
+        return self.eq('%s：前端沒有例外 %s' % (label, detail), self.d.errors(), [])
+
+    def probe_fuzz_list(self):
+        rng = random.Random(self.seed + 7)
+        login = self.api('/', {'action': 'dzyAdminLogin', 'ticket': TICKET})['data']
+        data = login['data']
+        pa = self.lost_target()
+        ed = '[data-ed="%s"]' % pa['id']
+        data = self.api('/', {'action': 'dzyAdminLogin', 'ticket': TICKET})['data']['data']
+        self.open_posts()
+        for n in range(16 * self.FUZZ):
+            typed = n % 2 == 0
+            path, value = rng.choice(self.paths(data)), rng.choice(self.BAD_TYPED if typed else self.BAD_OTHER)
+            tag = '清單 %s=%s' % ('.'.join(map(str, path)), json.dumps(value)[:30])
+            self.open_posts()
+            self.edit_row(pa)
+            before_title = self.d.value('#fTitle')
+            self.toasts()
+            self.d.errors()
+            self.d.poison('adminData', self.mutate(data, path, value))
+            self.d.click('#fSave')
+            self.quiet(tag)
+            if typed:
+                self.eq(tag + '：整份不收、上一份清單還在', [self.toasts()[-1:], self.obs()['kind'], any(before_title in r['title'] for r in self.obs()['rows'])],
+                        [['已儲存，但清單沒有更新成功，請重新整理'], 'posts', True])
+                self.edit_row(pa)
+                self.d.click('#fCancel')
+                self.eq(tag + '：之後編輯、取消照常', self.obs()['kind'], 'posts')
+                self.edit_row(pa)
+                self.d.click('#fSave')
+                self.eq(tag + '：之後儲存照常', self.toasts()[-1:], ['已儲存'])
+            self.quiet(tag, '（操作後）')
+
+    def probe_fuzz_rows(self):
+        rng = random.Random(self.seed + 11)
+        p = self.listed_post()
+        if not p:
+            return
+        rows = self.api('/', {'action': 'receipts', 'atoken': self.admin_token(), 'postId': p['id']})['data']
+        if not rows['rows']:
+            return
+        for n in range(10 * self.FUZZ):
+            typed = n % 2 == 0
+            i = rng.randrange(len(rows['rows']))
+            path = rng.choice([('rows',), ('rows', i)] + [('rows', i, f) for f in ('staffId', 'name', 'unit', 'at', 'sig', 'read', 'active', 'inTarget')])
+            value = rng.choice(self.BAD_TYPED if typed else self.BAD_OTHER)
+            tag = '回條 %s=%s' % ('.'.join(map(str, path)), json.dumps(value)[:30])
+            self.open_posts()
+            self.d.errors()
+            self.d.poison('receipts', self.mutate(rows, path, value))
+            self.open_row(p['id'])
+            self.quiet(tag)
+            if typed:
+                self.eq(tag + '：不收、面板講失敗', [h for s in self.obs()['panel']['secs'] for h in s['hints']], ['回條讀取失敗：回條資料不完整'])
+                self.d.click('[data-rr="%s"]' % p['id'])
+                self.eq(tag + '：再試一次就好', len(self.obs()['panel']['secs']), 3)
+            self.close_panel()
+            self.quiet(tag, '（操作後）')
+
+    def probe_fuzz_writes(self):
+        """儲存回應、上傳回應、失敗回應的代碼與訊息。"""
+        rng = random.Random(self.seed + 13)
+        self.files_tmp()
+        pa = self.lost_target()
+        good = {'post': self.post_by_id(pa['id'])}
+        fields = ('id', 'title', 'body', 'units', 'publishOn', 'expiresOn', 'pinned', 'published', 'offOn', 'files', 'status')
+        for n in range(8 * self.FUZZ):
+            typed = n % 2 == 0
+            path = rng.choice([('post',)] + [('post', f) for f in fields] + [('post', 'status', 'state')])
+            value = rng.choice(self.BAD_TYPED if typed else self.BAD_OTHER)
+            tag = '儲存回應 %s=%s' % ('.'.join(path), json.dumps(value)[:30])
+            self.open_posts()
+            self.edit_row(pa)
+            self.d.errors()
+            self.d.poison('savePost', self.mutate(good, path, value))
+            self.d.click('#fSave')
+            self.quiet(tag)
+            if typed:
+                self.eq(tag + '：當結果不明、鈕可按', [self.d.disabled('#fSave'), self.obs()['err']], [False, LOST_FORM])
+                self.d.click('#fCancel')
+                self.eq(tag + '：取消照常', self.obs()['kind'], 'posts')
+            self.quiet(tag, '（操作後）')
+        up = {'id': 'F-9', 'name': 'a.pdf', 'type': 'pdf', 'size': 10}
+        for n in range(6 * self.FUZZ):
+            typed = n % 2 == 0
+            path = (rng.choice(('id', 'name', 'type', 'size')),)
+            value = rng.choice(self.BAD_TYPED if typed else self.BAD_OTHER)
+            tag = '上傳回應 %s=%s' % (path[0], json.dumps(value)[:30])
+            self.open_posts()
+            self.edit_row(pa)
+            self.d.errors()
+            self.d.poison('uploadFile', self.mutate(up, path, value))
+            self.d.upload(self.pdfs[:1])
+            self.quiet(tag)
+            if typed:
+                self.eq(tag + '：不收', self.obs()['form']['files'], [])
+            self.d.click('#fCancel')
+            self.eq(tag + '：取消照常', self.obs()['kind'], 'posts')
+            self.quiet(tag, '（操作後）')
+        for action in ('savePost', 'receipts'):
+            value = rng.choice(self.BAD_TYPED)
+            raw = json.dumps({'ok': False, 'code': value, 'message': value})
+            tag = '失敗回應 %s code／message=%s' % (action, json.dumps(value))
+            self.open_posts()
+            if action == 'savePost':
+                self.edit_row(pa)
+                self.d.errors()
+                self.d.poison(action, None, raw)
+                self.d.click('#fSave')
+                self.eq(tag + '：鈕可按', self.d.disabled('#fSave'), False)
+                self.d.click('#fCancel')
+            else:
+                p = self.server_on()[0]
+                self.d.errors()
+                self.d.poison(action, None, raw)
+                self.open_row(p['id'])
+                self.d.click('[data-rr="%s"]' % p['id'])
+                self.close_panel()
+            self.quiet(tag)
+            self.eq(tag + '：回到清單', self.obs()['kind'], 'posts')
+
+    def probe_fuzz_login_storage(self):
+        rng = random.Random(self.seed + 17)
+        login = self.api('/', {'action': 'dzyAdminLogin', 'ticket': TICKET})['data']
+        for n in range(6 * self.FUZZ):
+            typed = n % 2 == 0
+            path = rng.choice([('atoken',), ('data',)] + [('data',) + x for x in self.paths(login['data'])])
+            value = rng.choice(self.BAD_TYPED if typed else self.BAD_OTHER)
+            tag = '登入回應 %s=%s' % ('.'.join(map(str, path)), json.dumps(value)[:30])
+            self.d.open_poisoned('posts', TICKET, 'dzyAdminLogin', self.mutate(login, path, value))
+            self.quiet(tag)
+            if typed:
+                self.eq(tag + '：不收、畫面有說明', bool(self.obs().get('errbox')), True)
+        pa = self.lost_target()
+        rec = [{'reqId': 'fz', 'sent': 1e15, 'by': 'x', 'no': False, 'post': {'id': pa['id'], 'title': 't', 'body': '', 'units': ['mzt'], 'files': [], 'publishOn': self.W.today, 'expiresOn': '', 'pinned': False}}]
+        for n in range(6 * self.FUZZ):
+            path = rng.choice([(0,), (0, 'reqId'), (0, 'sent'), (0, 'by'), (0, 'no'), (0, 'post')] + [(0, 'post', f) for f in ('id', 'title', 'body', 'units', 'files', 'publishOn', 'expiresOn', 'pinned')])
+            value = rng.choice(self.BAD_TYPED + self.BAD_OTHER)
+            tag = '分頁儲存區 %s=%s' % ('.'.join(map(str, path)), json.dumps(value)[:30])
+            self.open_posts()
+            self.d.storage_set(json.dumps(self.mutate(rec, path, value)))
+            self.reload_row(pa)
+            self.d.click('[data-ed="%s"]' % pa['id'])
+            if self.d.texts('.ask-box'):
+                self.answer(False)
+            self.quiet(tag)
+            self.check(tag + '：畫面照常', self.obs()['kind'] in ('form', 'posts'), self.obs()['kind'])
+
+    def probe_render_guard(self):
+        """驗型別沒擋到、重畫才丟例外的資料：退回上一份畫得出來的，不留在狀態裡。"""
+        pa = self.lost_target()
+        data = self.api('/', {'action': 'dzyAdminLogin', 'ticket': TICKET})['data']['data']
+        bad = json.loads(json.dumps(data))
+        for p in bad['posts']:
+            if p['id'] == pa['id']:
+                p['publishOn'], p['title'] = 'BOOM', '壞掉的一份'
+        self.open_posts()
+        self.d.sabotage('BOOM')
+        self.edit_row(pa)
+        self.toasts()
+        self.d.poison('adminData', bad)
+        self.d.click('#fSave')
+        self.check('重畫保護：有記下例外', bool(self.d.errors()), '沒有')
+        self.eq('重畫保護：講明更新失敗、上一份清單還在', ['清單更新失敗' in self.toasts(), self.obs()['kind'], any('壞掉的一份' in r['title'] for r in self.obs()['rows'])], [True, 'posts', False])
+        n0 = self.sent('adminData')
+        self.edit_row(pa)
+        self.eq('重畫保護：之後按編輯先重讀', [self.sent('adminData') - n0, self.obs()['kind']], [1, 'form'])
+        self.d.click('#fCancel')
+        self.eq('重畫保護：取消照常', self.obs()['kind'], 'posts')
+
+        self.open_posts()                             # 打字中收到壞的一份（不重畫），按取消才畫到
+        self.d.sabotage('BOOM')
+        self.edit_row(pa)
+        self.d.hold('savePost', lost=True)
+        self.d.click('#fSave')
+        self.d.poison('adminData', bad)
+        self.d.release()
+        self.d.click('#fCancel')
+        self.eq('重畫保護：打字中收到壞資料、按取消仍回得去', [self.obs()['kind'], any('壞掉的一份' in r['title'] for r in self.obs()['rows'])], ['posts', False])
+
+        self.open_posts()                             # 連上一份都畫不出來：給重試鈕，不留死畫面
+        self.d.sabotage(next(p['publishOn'] for p in data['posts'] if p['id'] == pa['id']))
+        self.d.click('[data-af="on"]')
+        self.eq('重畫保護：上一份也畫不出來時有說明與重試', [self.obs().get('errbox'), len(self.d.texts('#adRetry'))], ['清單更新失敗', 1])
+        self.d.errors()
+
     def probe_copy_late_ok(self):
         """剪貼簿拖過 5 分鐘才成功：不能說已複製。"""
         p, who = self.unsigned_post()
@@ -1605,11 +1963,14 @@ class Flow(object):
         self.d.advance(60000)
         self.d.clip_accept()
         self.eq('剪貼簿 1 分鐘後成功：照常提示已複製', self.toasts()[-1:], ['已複製，可以貼到 LINE 群組'])
+        self.toasts()
         self.d.click(cp)
         self.sign(p, who)
         self.d.advance(301000)
         self.d.clip_accept()
-        self.eq('剪貼簿拖過 5 分鐘才成功：提示是舊名單', self.toasts()[-1:], [OLD_COPY])
+        self.eq('剪貼簿拖過 5 分鐘才成功：不說已複製、警告不要貼上', [self.toasts(), '請不要貼上' in ''.join(self.warns())], [[], True])
+        self.d.clip_accept()
+        self.eq('剪貼簿拖過 5 分鐘才成功：改寫成提示文字', self.d.clip_get(), EXPIRED_TEXT)
         self.d.clip_hang(False)
         self.check_latest('剪貼簿晚成功重讀後', p)
 
@@ -1944,7 +2305,11 @@ class Flow(object):
                      self.probe_stored_lifecycle, self.probe_reload_locked, self.probe_reload_in_flight, self.probe_reload_pin,
                      self.probe_reload_new, self.probe_reload_same_login, self.probe_other_login, self.probe_decline,
                      self.probe_ask_text, self.probe_ask_too_late, self.probe_storage_broken, self.probe_storage_junk,
-                     self.probe_reload_clock, self.probe_off_while_unsure, self.probe_same_frame_reload, self.probe_ask_body_space]
+                     self.probe_reload_clock, self.probe_off_while_unsure, self.probe_same_frame_reload, self.probe_ask_body_space,
+                     self.probe_fuzz_list, self.probe_fuzz_writes, self.probe_fuzz_login_storage, self.probe_render_guard]
+            # 這幾項拿測試端的應有狀態比對名單，要排在會改伺服器資料的項目前面
+            at = todo.index(self.probe_bad_upload) + 1
+            todo[at:at] = [self.probe_copy_clock, self.probe_copy_left, self.probe_copy_slow, self.probe_manual_expire, self.probe_fuzz_rows]
         for fn in todo:
             try:
                 fn()

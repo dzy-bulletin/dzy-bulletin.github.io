@@ -117,10 +117,12 @@ function sessionStore() {
 }
 
 // carry＝重載時帶到新分頁的東西：分頁儲存區、時鐘偏移、還卡在後端路上的請求（舊分頁等回應的那些 promise 就此作廢）
-function newPage(view, ticket, carry) {
+function newPage(view, ticket, carry, poison) {
   const events = { toasts: [], confirms: [] };
   const page = { events, confirm: true, clip: '', clipFail: false, clipHang: false, clipWaiting: [], legacyOk: false, lastTa: null, mono: 0, hold: null, held: [], late: [], fail: null, requests: [] };
   page.session = carry ? carry.session : sessionStore();
+  page.errors = [];                 // 前端 console.error 與沒接住的例外（op errors 取走）
+  page.timers = []; page.timerSeq = 0;
   if (carry) { page.late = carry.late; page.mono = carry.mono; }
   const fixed = {};
   ['sheet', 'mask', 'viewer', 'vbody', 'vname', 'vclose', 'toast', 'app', 'meBar', 'foot'].forEach((id) => { fixed[id] = new El('div', { id }); });
@@ -146,8 +148,8 @@ function newPage(view, ticket, carry) {
     if (page.fail === action) return Promise.resolve(failed(page.failCode));
     // poison：下一個這種請求回一份指定的 data（用來讓畫面在重畫時出錯）
     if (page.poison && page.poison.action === action) {
-      const data = page.poison.data; page.poison = null;
-      return Promise.resolve({ text: () => Promise.resolve(JSON.stringify({ ok: true, data })) });
+      const data = page.poison.data, raw = page.poison.raw; page.poison = null;
+      return Promise.resolve({ text: () => Promise.resolve(raw !== undefined && raw !== null ? raw : JSON.stringify({ ok: true, data })) });
     }
     if (page.hold === action) {
       // holdFail：扣著，放行時回失敗（用來重現「人已經離開表單，失敗才回來」）
@@ -174,7 +176,11 @@ function newPage(view, ticket, carry) {
   }
 
   const ctx = {
-    console: { log: console.error, warn: console.error, error: (e) => process.stderr.write('[前端 console.error] ' + String(e).slice(0, 100) + '\n') }, setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, URL, URLSearchParams, AbortController, FileReader,
+    console: { log: console.error, warn: console.error, error: (e) => { page.errors.push(String((e && e.message) || e).slice(0, 200)); } },
+    // 5 秒以上的計時器走假時間（op advance 到了才觸發），短的照真的走
+    setTimeout: (fn, ms) => { if (!(ms >= 5000)) return setTimeout(fn, ms); const id = -(++page.timerSeq); page.timers.push({ id, due: page.mono + ms, fn }); return id; },
+    clearTimeout: (id) => { if (typeof id === 'number' && id < 0) page.timers = page.timers.filter((t) => t.id !== id); else clearTimeout(id); },
+setInterval, clearInterval, setImmediate, URL, URLSearchParams, AbortController, FileReader,
     fetch: fakeFetch, document, localStorage: storage(), sessionStorage: page.session.api, isSecureContext: true,
     performance: { now: () => Number(process.hrtime.bigint() / 1000000n) + page.mono },
     navigator: { clipboard: { writeText: (t) => { if (page.clipHang) return new Promise((ok, no) => page.clipWaiting.push({ no, ok: () => { page.clip = t; ok(); } })); if (page.clipFail) return Promise.reject(new Error('擋')); page.clip = t; return Promise.resolve(); } } },
@@ -195,6 +201,7 @@ function newPage(view, ticket, carry) {
     vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8'), ctx, { filename: path.join(ROOT, f) });
   });
   page.ctx = ctx; page.sheet = fixed.sheet; page.body = body;
+  if (poison) page.poison = poison;
   S = page;
   // standalone＝獨立網址的舊版面：ticket 放的是通行碼登入拿到的管理憑證
   if (view === 'standalone') vm.runInContext('UI.store.set("atoken", ' + JSON.stringify(ticket) + '); Admin.open()', ctx);
@@ -225,7 +232,15 @@ function find(sel, nth) {
 }
 
 async function handle(c) {
-  if (c.op === 'open') newPage(c.view, c.ticket);
+  if (c.op === 'open') newPage(c.view, c.ticket, null, c.poison);
+  else if (c.op === 'errors') { await idle(); return S.errors.splice(0); }
+  else if (c.op === 'sabotage') {       // 讓畫面用到的日期格式函式遇到這個值就丟例外（模擬驗型別沒擋到的壞資料）
+    vm.runInContext('(function () { var f = DZYB.fmtMD; DZYB.fmtMD = function (d) { if (d === ' + JSON.stringify(c.mark) + ') throw new TypeError("sabotage"); return f(d); }; })()', S.ctx);
+  } else if (c.op === 'copyEvent') {    // 使用者在手動複製畫面長按複製
+    const ta = find('textarea'); let data = null, stopped = false;
+    if (typeof ta.oncopy === 'function') ta.oncopy({ preventDefault() { stopped = true; }, clipboardData: { setData: (t, v) => { data = v; } } });
+    if (!stopped) S.clip = ta.value; else if (data !== null) S.clip = data;
+  }
   else if (c.op === 'reload') newPage(c.view, c.ticket, { session: S.session, late: S.late, mono: S.mono, skew: S.ctx.__skew, name: c.newFrame ? '' : S.ctx.name });
   else if (c.op === 'token') vm.runInContext('UI.store.set("atoken", ' + JSON.stringify(c.value) + ')', S.ctx);
   else if (c.op === 'storageBreak') S.session.broken = c.on;
@@ -245,6 +260,9 @@ async function handle(c) {
     return !!find(c.sel).disabled;
   } else if (c.op === 'advance') {
     S.ctx.__skew += c.ms; S.mono += c.ms;       // 時間真的過去：牆上時鐘與單調時鐘一起走
+    const due = S.timers.filter((t) => t.due <= S.mono);
+    S.timers = S.timers.filter((t) => t.due > S.mono);
+    due.forEach((t) => t.fn());
   } else if (c.op === 'wall') {
     S.ctx.__skew += c.ms;                       // 只有牆上時鐘被調整（手機校時、改時間）
   } else if (c.op === 'land') {
@@ -291,7 +309,7 @@ async function handle(c) {
   else if (c.op === 'clipAccept') S.clipWaiting.splice(0).forEach((w) => w.ok());
   else if (c.op === 'fail') { S.fail = c.action; S.failCode = c.code; }
   else if (c.op === 'hold') { S.hold = c.action; S.holdReply = !!c.reply; S.holdFail = !!c.fail; S.holdCode = c.code; S.holdLost = !!c.lost; S.holdLate = !!c.late; }
-  else if (c.op === 'poison') S.poison = { action: c.action, data: c.data };
+  else if (c.op === 'poison') S.poison = { action: c.action, data: c.data, raw: c.raw };
   else if (c.op === 'release') { S.hold = null; S.held.splice(0).forEach((f) => f()); }
   else if (c.op === 'requests') { await idle(); return S.requests.filter((a) => a === c.action).length; }
   else throw new Error('不認得的指令 ' + c.op);
@@ -299,7 +317,7 @@ async function handle(c) {
   return null;
 }
 
-process.on('unhandledRejection', () => {});   // 瀏覽器只會記在主控台；不能讓這支驅動整個結束
+process.on('unhandledRejection', (e) => { if (S) S.errors.push('unhandledRejection ' + String((e && e.message) || e).slice(0, 200)); });   // 瀏覽器只會記在主控台；不能讓這支驅動整個結束
 const rl = readline.createInterface({ input: process.stdin });
 let chain = Promise.resolve();
 rl.on('line', (line) => {

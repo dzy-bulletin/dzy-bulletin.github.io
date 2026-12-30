@@ -10,6 +10,9 @@ var API = (function () {
       if (!r.ok && (r.code === 'NET' || r.code === 'BAD_RESP') && RETRY[action] && CFG.MODE === 'cloud') return once(action, payload);
       return r;
     }).then(function (r) {
+      // 失敗回應的代碼與訊息一定是字串：呼叫端拿它查表、放上畫面，型別不對會丟例外
+      if (!r.ok && typeof r.code !== 'string') r.code = 'SERVER';
+      if (!r.ok && typeof r.message !== 'string') r.message = '系統忙碌，請稍後再試';
       if (!r.ok && r.code === 'BAD_RESP') r.code = 'SERVER';   // 對外仍是 C12 的 SERVER
       if (!r.ok && r.code === 'MOVED') return moved(r, action);
       return r;

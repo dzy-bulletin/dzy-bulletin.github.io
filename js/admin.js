@@ -7,20 +7,49 @@ var Admin = (function () {
 
   // 後端明確回絕＝確定沒有寫進去。其他失敗（逾時、斷線、回應讀不懂、SERVER）都算「結果不明」
   var REFUSED = { AUTH: 1, BAD_REQ: 1, BAD_TYPE: 1, TOO_BIG: 1, NOT_FOUND: 1, FORBIDDEN: 1, BUSY: 1, MOVED: 1, BRIDGE: 1, BRIDGE_TIMEOUT: 1 };
-  // 清單畫得出來才收：缺欄位或型別不對的資料一旦進 a.data，之後每次重畫都丟例外，嵌入版沒有別的路可以復原
+  // 畫面會用到的欄位逐一驗型別，不合格整份當讀取失敗、保留手上最後一份可用的（不合格的資料一旦進 a.data，之後每次重畫都可能丟例外）。
+  // 後端一定給的欄位要有；後端可能不給的（下架日以外的日期、大小、人數…）可以缺，給了型別就要對。欄位對照 gas/Store.js、gas/Service.js 寫出的形狀
   function str(v) { return typeof v === 'string'; }
-  function goodPost(p) {
-    return !!p && str(p.id) && str(p.publishOn) && (!p.expiresOn || str(p.expiresOn)) && Array.isArray(p.units) && Array.isArray(p.files) && p.files.every(Boolean) &&
-      !!p.status && str(p.status.state) && (p.status.state !== 'off' || (str(p.status.offDate) && str(p.status.month)));
+  function num(v) { return typeof v === 'number' && isFinite(v); }
+  function bool(v) { return typeof v === 'boolean'; }
+  function obj(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
+  function opt(v, ok) { return v === undefined || v === null || ok(v); }
+  function each(v, ok) { return Array.isArray(v) && v.every(ok); }
+  function goodFile(f) { return obj(f) && str(f.id) && str(f.name) && opt(f.type, str) && opt(f.size, num); }
+  // 公告的內容欄位：清單裡的公告與「那次送出的快照」共用
+  function goodFields(p) {
+    return obj(p) && str(p.title) && each(p.units, str) && each(p.files, goodFile) && opt(p.pinned, bool);
   }
-  function goodData(d) { return !!d && str(d.today) && Array.isArray(d.posts) && d.posts.every(goodPost); }
-  function goodRows(d) { return !!d && Array.isArray(d.rows) && d.rows.every(Boolean); }
+  function goodPost(p) {
+    if (!goodFields(p) || !(str(p.id) && str(p.body) && str(p.publishOn) && opt(p.expiresOn, str) && opt(p.offOn, str) && opt(p.published, bool) &&
+      opt(p.readCount, num) && opt(p.targetCount, num))) return false;
+    var s = p.status;
+    return obj(s) && (s.state === 'on' || s.state === 'plan' || (s.state === 'off' && str(s.offDate) && str(s.month)));
+  }
+  function goodStaff(s) {
+    return obj(s) && str(s.id) && str(s.name) && str(s.unit) && opt(s.store, str) && opt(s.hasPin, bool) && opt(s.locked, bool) &&
+      opt(s.codeExp, function (v) { return v === '' || (str(v) && !isNaN(Date.parse(v))); });
+  }
+  function goodData(d) {
+    return obj(d) && str(d.today) && each(d.posts, goodPost) && opt(d.staff, function (v) { return each(v, goodStaff); }) &&
+      opt(d.quota, function (q) { return obj(q) && num(q.usage) && num(q.limit); }) && opt(d.staffSource, str);
+  }
+  function goodRow(r) {
+    return obj(r) && str(r.staffId) && str(r.name) && str(r.unit) && opt(r.at, str) && opt(r.sig, str) && opt(r.read, bool) && opt(r.active, bool) && opt(r.inTarget, bool);
+  }
+  function goodRows(d) { return obj(d) && each(d.rows, goodRow); }
+  function goodLogin(d) { return obj(d) && str(d.atoken) && !!d.atoken; }
 
   // 結果不明的那次儲存 rec＝{ post: 送出時的快照, reqId, at }。後端對同一個 reqId 冪等（gas/Service.js savePost）：
   // 已寫入→回現況、不重寫；還沒寫入→這次寫，原請求晚到時指紋相同、不再寫。所以同鍵同內容重送回 ok＝確定了，之後不會被那次蓋回去
   var SETTLE_MS = 6 * 60000;   // 前端逾時 120 秒＋後端最長處理（橋接 90 秒×2）都過了：那次請求不是已寫入，就是不會再來
   // 計時用單調時鐘：手機校時、手動改時間不會讓等待提早結束或永遠不結束
   function ticks() { return typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now(); }
+  // 「手上這份資料多舊了」取單調時鐘與牆上時鐘的較大者：時間往回調騙不過單調時鐘；裝置睡眠時單調時鐘可能停住，靠牆上時鐘補。
+  // 只用在「舊了就重讀」的判斷（寧可多讀）；要「等滿時間才放行」的判斷（6 分鐘鎖）只認單調時鐘
+  function stamp() { return { t: ticks(), w: Date.now() }; }
+  function age(s) { return s ? Math.max(ticks() - s.t, Date.now() - s.w) : Infinity; }
+  var COPY_MS = 5 * 60000, COPY_SLOW_MS = 10000, EXPIRED_TEXT = '未簽名名單已過期，請回公告管理重新複製';
   function newReqId() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 10); }
 
   // 紀錄也放 sessionStorage：管理系統切「公告／公告管理／新增公告」是整頁重載。送出當下就寫、拿到確定結果才清。
@@ -36,7 +65,8 @@ var Admin = (function () {
       var list = JSON.parse(sessionStorage.getItem(LOST_KEY) || '[]');
       return !Array.isArray(list) ? [] : list.filter(function (r) {
         var p = r && r.post;
-        return !!p && str(r.reqId) && typeof r.sent === 'number' && str(p.title) && Array.isArray(p.units) && Array.isArray(p.files) && p.files.every(Boolean);
+        return obj(r) && str(r.reqId) && num(r.sent) && opt(r.by, str) && opt(r.no, bool) && goodFields(p) &&
+          opt(p.id, str) && opt(p.body, str) && opt(p.publishOn, str) && opt(p.expiresOn, str);
       });
     } catch (e) { return []; }
   }
@@ -86,7 +116,7 @@ var Admin = (function () {
       var was = rec.at, t = ticks();
       rec.at = t; remember(rec);                             // 重送自己也可能晚寫入、也可能送到一半重載：先記
       return API.admin('savePost', { post: rec.post, reqId: rec.reqId }).then(function (r) {
-        if (r.ok && !(r.data && goodPost(r.data.post))) r = { ok: false, code: 'BAD_DATA' };
+        if (r.ok && !(obj(r.data) && goodPost(r.data.post))) r = { ok: false, code: 'BAD_DATA' };
         if (r.ok) {
           clearRec(rec); a.dirty = true;
           if (a.data) a.data.posts.forEach(function (x) { if (x.id === r.data.post.id) Object.assign(x, r.data.post); });
@@ -146,7 +176,7 @@ var Admin = (function () {
   function dropReceipts() { a.receipts = {}; a.rxBusy = {}; a.rxErr = {}; }
   function forgetReceipts(id) { delete a.receipts[id]; delete a.rxBusy[id]; delete a.rxErr[id]; }   // 重新點開某一則：下一次 render 一定重抓
   // 清單資料換新：手上的回條一律作廢（開著的那則由 render → needReceipts 重抓）
-  function setData(data) { a.data = data; dropReceipts(); }
+  function setData(data) { a.data = data; a.old = false; dropReceipts(); }
   // 重畫但不跳捲軸：嵌入版捲的是整頁，獨立網址捲的是面板
   function keepY(fn) { var de = document.documentElement, y = de.scrollTop, sh = UI.$('sheet'), t = sh.scrollTop; fn(); de.scrollTop = y; sh.scrollTop = t; }
   // 面板開著、手上沒有回條、也沒有請求在路上 → 抓。畫面上每個「載入回條中」都靠這裡保證有請求在跑
@@ -161,7 +191,7 @@ var Admin = (function () {
       delete a.rxBusy[id];
       if (r.ok && !goodRows(r.data)) r = { ok: false, code: 'BAD_DATA', message: '回條資料不完整' };
       if (r.ok) {
-        a.receipts[id] = r.data.rows; a.rxAt[id] = Date.now();
+        a.receipts[id] = r.data.rows; a.rxAt[id] = stamp();
         // 清單那一列的「已讀 N／M」改用同一份回條算（算法同後端），才不會跟下面的名單對不上
         var tg = r.data.rows.filter(function (x) { return x.inTarget !== false; });
         p.targetCount = tg.length; p.readCount = tg.filter(function (x) { return x.read; }).length;
@@ -193,7 +223,7 @@ var Admin = (function () {
     Staff.askTicket(function (t) {
       if (!t) { UI.store.del('atoken'); return denied('你沒有公告管理權限，或管理系統暫時連不上。沒有權限請洽人資在「同仁名單」幫你勾選「可管理公告」。'); }
       API.call('dzyAdminLogin', { ticket: t }).then(function (r) {
-        if (!r.ok || !r.data || !r.data.atoken) { if (r.code === 'DZY_BAD') UI.store.del('atoken'); return denied(r.message || '登入失敗，請重新整理再試'); }
+        if (!r.ok || !goodLogin(r.data)) { if (r.code === 'DZY_BAD') UI.store.del('atoken'); return denied(r.message || '登入失敗，請重新整理再試'); }
         UI.store.set('atoken', r.data.atoken);
         if (UI.store.get('atoken') !== r.data.atoken) return denied('這個瀏覽器擋住了框框裡的登入資料，請改用一般瀏覽器（Chrome／Safari）開管理系統');
         if (!goodData(r.data.data)) return denied('清單資料不完整，請重新整理再試');
@@ -213,8 +243,8 @@ var Admin = (function () {
       var done = UI.busy(go, '驗證中…');
       API.call('adminLogin', { pass: s.querySelector('#pc').value }).then(function (r) {
         done();
-        if (r.ok) { UI.store.set('atoken', r.data.atoken); a.tab = 'posts'; if (goodData(r.data.data)) { setData(r.data.data); render(); } else load(); }   // 登入回應已含設定頁資料
-        else s.querySelector('#pcErr').textContent = r.message;
+        if (r.ok && goodLogin(r.data)) { UI.store.set('atoken', r.data.atoken); a.tab = 'posts'; if (goodData(r.data.data)) { setData(r.data.data); render(); } else load(); }   // 登入回應已含設定頁資料
+        else s.querySelector('#pcErr').textContent = r.ok ? '登入回應不完整，請再試一次' : r.message;
       });
     };
     go.onclick = submit;
@@ -225,7 +255,7 @@ var Admin = (function () {
   function load(keepScroll, quiet) {
     var top = keepScroll ? UI.$('sheet').scrollTop : 0;
     if (!a.data) UI.sheet('<div class="bar"><b>設定</b><button data-close>關閉</button></div><div class="body"><div class="loading">載入中</div></div>');
-    var t0 = Date.now(), seq = ++a.loadSeq;
+    var t0 = ticks(), seq = ++a.loadSeq;
     return API.admin('adminData').then(function (r) {
       if (seq !== a.loadSeq) return;                      // 後面又發了一次重抓：這份是舊的，晚到也不能蓋掉新的
       if (r.ok && !goodData(r.data)) r = { ok: false, code: 'BAD_DATA', message: '清單資料不完整，請稍後再試' };   // 保留手上最後一份可用的
@@ -233,12 +263,12 @@ var Admin = (function () {
         if (r.code === 'AUTH') return r;
         if (a.data) { if (!quiet) UI.toast(r.message); return r; }
         var es = UI.sheet('<div class="bar"><b>設定</b><button data-close>關閉</button></div><div class="body"><div class="errbox"></div><button class="btn primary" id="adRetry">重試</button></div>');
-        es.querySelector('.errbox').textContent = r.message + '（' + Math.round((Date.now() - t0) / 1000) + ' 秒）';
+        es.querySelector('.errbox').textContent = r.message + '（' + Math.round((ticks() - t0) / 1000) + ' 秒）';
         es.querySelector('#adRetry').onclick = function () { load(); };
         return r;
       }
-      setData(r.data); a.loadMs = Date.now() - t0;
-      if (!typing()) { render(); UI.$('sheet').scrollTop = top; }
+      setData(r.data); a.loadMs = ticks() - t0;
+      if (!typing()) { if (!render()) return { ok: false, code: 'BAD_DATA', message: '清單更新失敗' }; UI.$('sheet').scrollTop = top; }
       return r;
     });
   }
@@ -253,7 +283,25 @@ var Admin = (function () {
     s.querySelectorAll('[data-rmf]').forEach(function (b) { b.disabled = on; });
   }
 
+  // 重畫加一層保護：畫得出來就記下這份資料；畫到一半丟例外（驗型別沒擋到的壞資料）就退回上一份畫得出來的，絕不把會丟例外的資料留在狀態裡
   function render() {
+    try { paint(); a.safe = { data: JSON.stringify(a.data), draft: a.draft, files: a.files.slice() }; return true; }
+    catch (e) { console.error(e); return recover(); }
+  }
+  function recover() {
+    var had = !!(a.expand && a.receipts[a.expand]), safe = a.safe;
+    dropReceipts(); if (had) a.rxErr[a.expand] = '回條資料讀取失敗';   // 回條可能就是壞的那份：不自動重抓，免得一直繞
+    a.upMsg = ''; a.sync = null;
+    a.data = safe ? JSON.parse(safe.data) : null;
+    if (safe && a.draft === safe.draft) a.files = safe.files.slice();
+    a.old = true;                                                      // 手上的是舊資料：按「編輯」要先重讀，免得舊附件蓋掉新的
+    if (a.data) { try { paint(); UI.toast('清單更新失敗'); return false; } catch (e) { console.error(e); } }
+    a.data = null; a.safe = null;
+    var s = UI.sheet('<div class="bar"><b>' + (a.embed ? title() : '設定') + '</b>' + (a.embed ? '' : '<button data-close>關閉</button>') + '</div><div class="body"><div class="errbox">清單更新失敗</div><button class="btn primary" id="adRetry">重試</button></div>', !!a.embed);
+    s.querySelector('#adRetry').onclick = function () { load(); };
+    return false;
+  }
+  function paint() {
     // 同仁名單分頁：2026-10-17 起正式網址不顯示（Eason：同仁名單改由管理系統），只留給本機測試
     var tabs = [['posts', '公告管理'], ['new', a.edit ? '編輯公告' : '新增公告']].concat(CFG.DEV ? [['staff', '同仁名單']] : []);
     if (a.tab === 'staff' && !CFG.DEV) a.tab = 'posts';
@@ -263,7 +311,7 @@ var Admin = (function () {
         '<div class="seg">' + tabs.map(function (t) { return '<button data-at="' + t[0] + '" class="' + (a.tab === t[0] ? 'on' : '') + '">' + t[1] + '</button>'; }).join('') + '</div>';
     h += a.tab === 'posts' ? (a.embed ? embedPostsHTML() : postsHTML()) : a.tab === 'new' ? (a.embed ? embedFormHTML() : formHTML()) : staffHTML();   // 2026-12-22：嵌入管理系統時用新版面（見下方 embed*），獨立網址照舊
     var s = UI.sheet(h + '</div>', !!a.embed);
-    if (s.querySelector('#lock')) s.querySelector('#lock').onclick = function () { UI.store.del('atoken'); a.data = null; a.edit = null; a.draft = null; a.files = []; UI.closeSheet(); UI.toast('已登出設定'); };   // 登出清草稿：之後同仁端收到 MOVED 才會照常重載
+    if (s.querySelector('#lock')) s.querySelector('#lock').onclick = function () { UI.store.del('atoken'); a.data = null; a.safe = null; a.edit = null; a.draft = null; a.files = []; UI.closeSheet(); UI.toast('已登出設定'); };   // 登出清草稿：之後同仁端收到 MOVED 才會照常重載
     s.querySelectorAll('[data-at]').forEach(function (b) {
       b.onclick = function () { if (b.dataset.at !== 'new') { a.edit = null; a.draft = null; a.files = []; } a.tab = b.dataset.at; if (a.expand) forgetReceipts(a.expand); render(); };   // 切回來要重抓開著的回條
     });
@@ -513,7 +561,7 @@ var Admin = (function () {
       remember(mine0);                                        // 送出當下就記：回應回來前整頁重載也救得到
       API.admin('savePost', { post: post, reqId: rid }).then(function (r) {
         a.savingId = '';   // 回應到了（不論成敗）：之後只剩重抓清單，不用再擋置頂／上下架
-        if (r.ok && !(r.data && goodPost(r.data.post))) r = { ok: false, code: 'BAD_DATA' };
+        if (r.ok && !(obj(r.data) && goodPost(r.data.post))) r = { ok: false, code: 'BAD_DATA' };
         if (!r.ok) {
           var lost = !REFUSED[r.code];
           if (lost) {
@@ -600,7 +648,7 @@ var Admin = (function () {
       readB64(f).then(function (b64) { return API.admin('uploadFile', { name: f.name, data: b64 }); })
         .then(function (r) {
           if (a.draft !== d) return;
-          if (r.ok && !(r.data && r.data.id)) r = { ok: false, message: '上傳結果不完整，請再傳一次' };
+          if (r.ok && !(goodFile(r.data) && r.data.id)) r = { ok: false, message: '上傳結果不完整，請再傳一次' };
           if (r.ok) a.files.push(r.data); else if (r.code !== 'AUTH') errs.push(f.name + '：' + r.message);
           i++; next();
         },
@@ -656,12 +704,44 @@ var Admin = (function () {
     return Promise.resolve(legacyCopy(t));
   }
   function legacyCopy(t) {
-    try { var ta = document.createElement('textarea'); ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0'; document.body.appendChild(ta); ta.select(); var ok = document.execCommand('copy'); ta.remove(); return ok; } catch (e) { return false; }
+    try {
+      var had = document.activeElement, ta = document.createElement('textarea'); ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0'; document.body.appendChild(ta); ta.select(); var ok = document.execCommand('copy'); ta.remove();
+      if (had && had.focus) had.focus();                     // 晚到的改寫可能發生在打字中：焦點還回去
+      return ok;
+    } catch (e) { return false; }
   }
-  function showText(t) {
+  // at＝這份名單讀回來的時間；有給就代表會過期：停在這個畫面超過 5 分鐘就把文字收掉，複製當下也再查一次
+  function showText(t, at) {
     var s = UI.sheet('<div class="bar"><b>請手動複製</b><button id="stBack">返回</button></div><div class="body"><div class="hint" style="margin:0 0 8px">這支手機不支援自動複製，請長按下方文字全選後複製。</div><textarea class="inp" style="min-height:180px" readonly></textarea></div>');
-    s.querySelector('textarea').value = t; s.querySelector('textarea').select();
+    var ta = s.querySelector('textarea');
+    ta.value = t; ta.select();
     s.querySelector('#stBack').onclick = function () { render(); };
+    if (!at) return;
+    var expire = function () { ta.value = EXPIRED_TEXT; s.querySelector('.hint').textContent = '名單超過 5 分鐘，已經收起來。請按「返回」，重新讀取後再複製。'; };
+    var timer = setTimeout(expire, Math.max(0, COPY_MS - age(at)) + 1000);
+    ta.oncopy = function (e) {
+      if (age(at) <= COPY_MS) return;
+      e.preventDefault(); if (e.clipboardData) e.clipboardData.setData('text/plain', EXPIRED_TEXT);
+      expire();
+    };
+    UI.onLeave(function () { clearTimeout(timer); });
+  }
+  // 不會自己消失的複製警告（掛在 body 上，清單重畫洗不掉）；空字串＝收掉
+  var warnBox = null;
+  function copyWarn(text) {
+    if (!text) { if (warnBox) { warnBox.remove(); warnBox = null; } return; }
+    if (!warnBox) {
+      warnBox = document.createElement('div'); warnBox.className = 'copy-warn'; warnBox.setAttribute('role', 'alert');
+      warnBox.innerHTML = '<span></span><button type="button" class="btn ghost small">知道了</button>';
+      document.body.appendChild(warnBox);
+      warnBox.querySelector('button').onclick = function () { copyWarn(''); };
+    }
+    warnBox.querySelector('span').textContent = text;
+  }
+  // 不能用的名單已經寫進剪貼簿、收不回來：再寫一次蓋掉。改寫沒成就留著「請不要貼上」
+  function spoilCopy() {
+    copyWarn('剪貼簿裡可能是舊名單，請不要貼上。請回到公告再按一次複製。');
+    copyText(EXPIRED_TEXT).then(function (ok) { if (ok) copyWarn('剛才那次複製太晚完成，名單已經不能用：剪貼簿已換成提示文字。請回到公告再按一次複製。'); });
   }
 
   // 啟用碼只顯示這一次（後端只存雜湊）：主管當面告訴同仁、或複製貼到私訊
@@ -723,7 +803,7 @@ var Admin = (function () {
   // 開編輯表單。這則有過結果不明的寫入時，手上的清單不能信：先把沒確定的儲存確認下來、讀到最新的，任何一步沒成就不開
   function editPost(btn, id) {
     var rec = a.lost[id];
-    if (!a.unsure[id] && !rec) { startEdit(find(id)); render(); return; }
+    if (!a.unsure[id] && !rec && !a.old) { startEdit(find(id)); render(); return; }
     if (a.reading[id]) return;
     a.reading[id] = true;
     var done = UI.busy(btn, rec ? '確認上一次儲存…' : '讀取最新內容…'), from = a.draft, tab = a.tab;
@@ -749,9 +829,11 @@ var Admin = (function () {
       b.onclick = function () {
         var p = find(b.dataset.cp), rows = a.receipts[p.id];
         if (!rows) return render();                              // 回條剛作廢、畫面還是舊的：不拿空名單去複製
-        var at = a.rxAt[p.id] || 0;
-        var young = function () { return Date.now() - at <= 5 * 60000; };
+        var at = a.rxAt[p.id];
+        var young = function () { return age(at) <= COPY_MS; };
         var here = function () { return a.tab === 'posts' && a.expand === p.id && UI.sheetOpen(); };
+        // 寫剪貼簿的前後都要成立：名單沒超過 5 分鐘、還是同一份、人還在這一則
+        var valid = function () { return young() && here() && a.receipts[p.id] === rows; };
         var again = function () {
           var old = !young() && here();
           if (here()) { forgetReceipts(p.id); keepY(render); }
@@ -760,16 +842,20 @@ var Admin = (function () {
         // 面板一直開著名單會舊：超過 5 分鐘先重讀，這次不複製
         if (!young()) return again();
         var text = L.unsignedText(p.title, rows);
-        // 剪貼簿可能拖很久才失敗：走退路前名單要還是這一份、還沒超過 5 分鐘、人也還在這一則
-        copyText(text, function () { return young() && here() && a.receipts[p.id] === rows; })
-          .then(function (ok) {
-            if (ok === null) return again();
-            if (!ok) return showText(text);
-            if (young()) return UI.toast('已複製，可以貼到 LINE 群組');
-            // 剪貼簿拖過 5 分鐘才成功：剪貼簿裡是舊名單了，不能說「已複製」
+        // 剪貼簿可能拖很久：超過 10 秒先講還沒完成；完成（不論成敗）當下一律再查一次 valid
+        var slow = setTimeout(function () { copyWarn('複製還沒完成，請先不要貼上；完成後這裡會告訴你。'); }, COPY_SLOW_MS);
+        copyText(text, valid).then(function (ok) {
+          clearTimeout(slow);
+          if (ok && !valid()) {                                 // 已寫進剪貼簿但不能用了
+            spoilCopy();
             if (here()) { forgetReceipts(p.id); keepY(render); }
-            UI.toast('剛才複製到的是超過 5 分鐘的舊名單，請不要貼出，再按一次複製');
-          });
+            return;
+          }
+          copyWarn('');
+          if (ok === null) return again();
+          if (!ok) return valid() ? showText(text, at) : again();
+          UI.toast('已複製，可以貼到 LINE 群組');
+        });
       };
     });
     s.querySelectorAll('[data-rx]').forEach(function (b) {
