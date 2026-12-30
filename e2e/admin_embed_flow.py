@@ -1779,6 +1779,8 @@ class Flow(object):
         for n in range(16 * self.FUZZ):
             typed = n % 2 == 0
             path, value = rng.choice(self.paths(data)), rng.choice(self.BAD_TYPED if typed else self.BAD_OTHER)
+            if n == 0:       # 外部審查的原樣重現
+                path, value = ('posts', 0, 'title'), {'toString': None}
             tag = '清單 %s=%s' % ('.'.join(map(str, path)), json.dumps(value)[:30])
             self.open_posts()
             self.edit_row(pa)
