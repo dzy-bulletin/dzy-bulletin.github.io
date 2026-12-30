@@ -52,7 +52,7 @@ var Admin = (function () {
   // 只用在「舊了就重讀」的判斷（寧可多讀）；要「等滿時間才放行」的判斷（6 分鐘鎖）只認單調時鐘
   function stamp() { return { t: ticks(), w: Date.now() }; }
   function age(s) { return s ? Math.max(ticks() - s.t, Date.now() - s.w) : Infinity; }
-  var COPY_MS = 5 * 60000, COPY_SLOW_MS = 10000, EXPIRED_TEXT = '未簽名名單已過期，請回公告管理重新複製';
+  var COPY_MS = 5 * 60000, COPY_SLOW_MS = 10000, SPOIL_MS = 10 * 60000, EXPIRED_TEXT = '未簽名名單已過期，請回公告管理重新複製';
   function newReqId() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 10); }
 
   // 紀錄也放 sessionStorage：管理系統切「公告／公告管理／新增公告」是整頁重載。送出當下就寫、拿到確定結果才清。
@@ -640,7 +640,9 @@ var Admin = (function () {
   function upload(picked) {
     var d = a.draft, up = a.up, errs = [], queue = [];   // 這批附件屬於選檔當下的草稿
     picked.forEach(function (f) {
-      var e = L.checkFiles(a.files.concat(queue).concat([{ name: f.name, size: f.size }])).filter(function (x) { return x.name === f.name; })[0];
+      // L.fileType 查表沒有擋原型鍵：副檔名叫 constructor、__proto__ 會拿到物件而不是型別字串
+      var e = typeof L.fileType(f.name) !== 'string' ? { code: 'BAD_TYPE' } :
+        L.checkFiles(a.files.concat(queue).concat([{ name: f.name, size: f.size }])).filter(function (x) { return x.name === f.name; })[0];
       if (e) errs.push(f.name + '：' + ({ BAD_TYPE: '只接受 Word／PDF／Excel', TOO_BIG: '超過 20MB（' + L.fmtSize(f.size) + '）', TOO_MANY: '最多 ' + L.MAX_FILES + ' 個附件，未加入' })[e.code]);
       else queue.push(f);
     });
@@ -747,25 +749,28 @@ var Admin = (function () {
       warnBox = document.createElement('div'); warnBox.className = 'copy-warn'; warnBox.setAttribute('role', 'alert');
       warnBox.innerHTML = '<span></span><button type="button" class="btn ghost small">知道了</button>';
       document.body.appendChild(warnBox);
-      warnBox.querySelector('button').onclick = function () { copyWarn(''); };
+      warnBox.querySelector('button').onclick = function () { spoil = null; copyWarn(''); };   // 看過了＝不要再補寫
     }
     warnBox.querySelector('span').textContent = text;
   }
   // 不能用的名單已經寫進剪貼簿、收不回來：再寫一次蓋掉。改寫沒成就留著「請不要貼上」，
-  // 之後使用者點畫面或回到這一頁時再補寫（頁面失焦時瀏覽器會拒絕寫剪貼簿）
+  // 之後使用者點畫面或回到這一頁時再補寫（頁面失焦時瀏覽器會拒絕寫剪貼簿）。
+  // 只在改寫失敗後 10 分鐘內補：更久以後剪貼簿多半是使用者別處複製的東西，不能蓋
   function spoilCopy() {
     copyWarn('剪貼簿裡可能是舊名單，請不要貼上。請回到公告再按一次複製。');
     watchSpoil();
-    writeSpoil(spoil = {}, '剛才那次複製太晚完成，名單已經不能用：剪貼簿已換成提示文字。請回到公告再按一次複製。');
+    writeSpoil(spoil = { at: stamp(), failed: false }, '剛才那次複製太晚完成，名單已經不能用：剪貼簿已換成提示文字。請回到公告再按一次複製。');
   }
   function writeSpoil(job, done) {
     copyText(EXPIRED_TEXT).then(function (ok) {
-      if (!ok || spoil !== job) return;                      // 期間有新的成功複製，或別次已經補寫成功
+      if (spoil !== job) return;                             // 期間有新的成功複製、按了「知道了」，或別次已經補寫成功
+      if (!ok) { if (!job.failed) { job.failed = true; job.at = stamp(); } return; }
       spoil = null;
       copyWarn(done);
     });
   }
   function retrySpoil() {
+    if (spoil && age(spoil.at) > SPOIL_MS) spoil = null;     // 逾時不補，警告照舊留著
     if (spoil && !copying && document.visibilityState !== 'hidden') writeSpoil(spoil, '已清掉剪貼簿裡的舊名單');
   }
   // click 用冒泡階段：複製鈕自己的處理先跑，有新的複製在寫就不補寫

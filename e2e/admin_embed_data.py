@@ -123,6 +123,12 @@ def make(seed, today, shape=None):
     # 刪除的同仁（簽過的要留紀錄、不計人數）
     deleted = [s['id'] for s in rng.sample(staff, min(len(staff), rng.randint(1, 2)))] if len(staff) > 6 else []
 
+    # 完整型一定要湊得出「0 人未簽」：該全簽完的那幾則，對象剛好全是刪掉的同仁時（很少見，例：只發央廚、央廚兩人都刪了），改發給全部
+    if shape == 'full':
+        done = [p for p in ons if p['level'] == 'all']
+        if not any(s['id'] not in deleted and D.must_sign(s['unit'], p) for p in done for s in staff):
+            done[0]['units'] = D.UNITS[:]
+
     reads, sig_reads = [], []
     for p in posts:
         if p['publishOn'] > D.iso(today):

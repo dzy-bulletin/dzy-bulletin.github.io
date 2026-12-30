@@ -1714,6 +1714,53 @@ class Flow(object):
         self.d.win_focus()
         self.eq('手動複製出新名單後：不補寫蓋掉', [self.d.clip_get(), fresh[:1]], [fresh, '「'])
 
+    def probe_spoil_expiry(self):
+        """補寫有期限：改寫失敗後 10 分鐘內才補，按「知道了」也取消。"""
+        p = self.listed_post()
+        if not p:
+            return
+        for label, steps, rewrite in (('9 分鐘後回來', (('advance', 9 * 60000),), True),
+                                      ('11 分鐘後回來', (('advance', 11 * 60000),), False),
+                                      ('睡了 11 分鐘（單調時鐘沒走）', (('wall', 11 * 60000),), False),
+                                      ('過了 11 分鐘又把時鐘往回調', (('advance', 11 * 60000), ('wall', -20 * 60000)), False)):
+            old = self.refused_spoil(p)
+            for op, ms in steps:
+                getattr(self.d, op)(ms)
+            self.d.win_focus()
+            self.d.visible()
+            self.d.click('.copy-warn span')
+            if rewrite:
+                self.eq(label + '：補寫', [self.d.clip_get(), self.warns()], [EXPIRED_TEXT, ['已清掉剪貼簿裡的舊名單']])
+            else:
+                self.eq(label + '：不補寫、警告留著', [self.d.clip_get(), self.warns()], [old, [self.MAYBE_OLD]])
+
+        old = self.refused_spoil(p)
+        self.d.click('.copy-warn button')
+        self.d.win_focus()
+        self.d.visible()
+        self.eq('按「知道了」之後：不補寫', [self.d.clip_get(), self.warns()], [old, []])
+
+    def probe_proto_ext(self):
+        """副檔名是物件原型鍵：照「只接受 Word／PDF／Excel」擋下，不送上傳。"""
+        self.files_tmp()
+        names = ['怪檔.constructor', '怪檔.__proto__', '怪檔.CONSTRUCTOR', '怪檔.toString']
+        paths = []
+        for n in names:
+            paths.append(os.path.join(self.tmp, n))
+            with open(paths[-1], 'wb') as f:
+                f.write(b'%PDF-1.4\n')
+        pa = self.lost_target()
+        self.open_posts()
+        self.edit_row(pa)
+        self.toasts()
+        n0 = self.sent('uploadFile')
+        self.d.errors()
+        self.d.upload(paths)
+        said = ''.join(self.toasts()) + (self.obs().get('err') or '')
+        self.eq('原型鍵副檔名：不上傳、不進表單', [self.sent('uploadFile') - n0, self.obs()['form']['files'], self.d.errors()], [0, [], []])
+        self.check('原型鍵副檔名：講明只接受哪幾種', all(n + '：只接受 Word／PDF／Excel' in said for n in names), said)
+        self.d.click('#fCancel')
+
     # ----- 編號、單位、代碼剛好是物件原型的鍵 -----
     PROTO = ('__proto__', 'constructor', 'toString')
 
@@ -2476,7 +2523,7 @@ class Flow(object):
             # 這幾項拿測試端的應有狀態比對名單，要排在會改伺服器資料的項目前面
             at = todo.index(self.probe_bad_upload) + 1
             todo[at:at] = [self.probe_copy_clock, self.probe_copy_left, self.probe_copy_slow, self.probe_manual_expire, self.probe_fuzz_rows,
-                           self.probe_slow_receipts, self.probe_spoil_retry]
+                           self.probe_slow_receipts, self.probe_spoil_retry, self.probe_spoil_expiry, self.probe_proto_ext]
             todo += [self.probe_render_state, self.probe_proto_keys]     # proto_keys 會換掉整組資料，放最後
         for fn in todo:
             try:
