@@ -2337,6 +2337,199 @@ class Flow(object):
         self.d.advance(after)
         self.d.win_focus()
 
+    # ----- 管理工作階段換掉之後，先前那次複製一律失效 -----
+    DENIED = '登入已逾時，請重新整理這一頁'
+
+    def probe_session_copy(self):
+        p = self.listed_post()
+        if not p:
+            return
+        cp, pin = '[data-cp="%s"]' % p['id'], '[data-pin="%s"]' % p['id']
+
+        def embed():
+            self.open_posts()
+            self.open_row(p['id'])
+
+        def alone():
+            self.d.open('standalone', self.admin_token())
+            self.d.click('[data-rx="%s"]' % p['id'])
+
+        def auth():
+            self.d.fail('setPinned', 'AUTH')
+            self.d.click(pin)
+            self.d.fail(None)
+
+        ways = (('嵌入版・置頂回 AUTH（登入逾時）', embed, auth),
+                ('獨立版・置頂回 AUTH（回到通行碼畫面）', alone, auth),
+                ('獨立版・按登出', alone, lambda: self.d.click('#lock')),
+                ('獨立版・按關閉', alone, lambda: self.d.click('[data-close]')),
+                ('同一瀏覽器另一分頁換人登入', embed, lambda: self.d.set_token('別人的憑證')))
+        for label, enter, lose in ways:
+            for outcome in ('晚成功', '晚失敗（傳統複製可用）', '晚失敗（只能手動）'):
+                tag = '工作階段｜%s × %s' % (label, outcome)
+                self.d.clip_hang(False)
+                enter()
+                self.d.clip_set('（原本的東西）')
+                self.d.clip_hang(True, outcome == '晚失敗（傳統複製可用）')
+                self.d.click(cp)
+                lose()
+                self.toasts()
+                if outcome == '晚成功':
+                    self.d.clip_accept()
+                    self.eq(tag + '：不說已複製、警告不要貼上', [[t for t in self.toasts() if '已複製' in t], '請不要貼上' in ''.join(self.warns())], [[], True])
+                    self.d.clip_accept()
+                    self.eq(tag + '：剪貼簿改寫成提示文字', self.d.clip_get(), EXPIRED_TEXT)
+                else:
+                    self.d.clip_reject()
+                    self.eq(tag + '：不走傳統複製、不叫出手動畫面',
+                            [self.d.clip_get(), self.obs().get('manual'), [t for t in self.toasts() if '已複製' in t]], ['（原本的東西）', None, []])
+                self.d.clip_hang(False)
+
+        self.open_posts()                               # 逾時之後，先前送出的回條才回來：管理面板不可蓋回逾時畫面
+        self.d.hold('receipts', reply=True)
+        self.open_row(p['id'])
+        self.d.hold(None)
+        self.d.fail('setPinned', 'AUTH')
+        self.d.click(pin)
+        self.d.fail(None)
+        self.d.release()
+        self.eq('工作階段｜逾時後回條才到：仍是逾時畫面、沒有名單', [self.obs().get('errbox'), self.obs().get('kind')], [self.DENIED, None])
+
+        for label, lose in (('改寫被拒後', lambda: None),):   # 改寫（提示文字）發出後工作階段才換：那一次不走傳統複製，之後點畫面再補寫
+            self.d.open('standalone', self.admin_token())
+            self.d.click('[data-rx="%s"]' % p['id'])
+            self.d.clip_hang(True)
+            self.d.click(cp)
+            self.d.click('[data-rx="%s"]' % p['id'])
+            self.d.clip_accept()                        # 舊名單寫進去、改寫發出
+            old = self.d.clip_get()
+            self.d.clip_hang(True, True)
+            self.d.click('[data-close]')                 # 這一下同時會叫出一次新的補寫（排在後面、還沒結果）
+            self.d.clip_reject(first=True)               # 只拒絕關面板之前發出的那一次
+            self.eq('工作階段｜改寫發出後面板關掉才被拒：那次不走傳統複製、警告留著', [self.d.clip_get(), self.warns()], [old, [self.MAYBE_OLD]])
+            self.d.clip_hang(False)
+            self.d.clip_reject()
+            self.d.win_focus()
+            self.eq('工作階段｜之後回到頁面：照樣補寫', self.d.clip_get(), EXPIRED_TEXT)
+
+    # ----- 寫入的成功回應認身分：認不出就當結果不明、任何公告都不動 -----
+    def two_posts(self):
+        """甲：沒有附件；乙：有一個附件。"""
+        pa = self.lost_target()
+        pb = next(x for x in self.server_on() if x['id'] != pa['id'])
+        if not pb['files']:
+            self.api('/', {'action': 'savePost', 'atoken': self.admin_token(), 'post': dict(pb, files=[{'id': 'demo-b', 'name': 'b.pdf'}])})
+        return pa, self.post_by_id(pb['id'])
+
+    def check_untouched(self, tag, pb):
+        """清單重抓不到的情況下再編輯乙、直接儲存：乙的標題與附件原封不動。"""
+        files = [f['name'] for f in pb['files']]
+        self.edit_row(pb)
+        o = self.obs().get('form') or {}
+        self.eq(tag + '：乙的編輯表單是乙自己的內容', [o.get('title'), o.get('files')], [pb['title'], files])
+        if o:
+            self.d.click('#fSave')
+        self.toasts()
+        self.eq(tag + '：乙存回去附件還在', [self.post_by_id(pb['id'])['title'], self.server_files(pb['id'])], [pb['title'], files])
+
+    def probe_reply_identity(self):
+        pa, pb = self.two_posts()
+        title = '甲改標題 %d' % self.seed
+        sent = dict(pa, title=title)
+        for label, post in (('回應編號是乙', dict(sent, id=pb['id'])), ('回應編號空字串', dict(sent, id=''))):
+            tag = '認身分｜編輯・%s' % label
+            self.open_posts()
+            self.edit_row(pa)
+            self.d.fill('#fTitle', title)
+            self.toasts()
+            self.d.poison('savePost', {'post': post})
+            self.d.fail('adminData')
+            self.d.click('#fSave')
+            self.eq(tag + '：當結果不明、不說已儲存', [self.obs().get('err'), [t for t in self.toasts() if '已儲存' in t], self.stored() is not None], [LOST_FORM, [], True])
+            if self.obs().get('kind') == 'form':
+                self.d.click('#fCancel')
+            self.check_untouched(tag, pb)
+            self.d.fail(None)
+
+        tag = '認身分｜編輯・編號對但內容換成乙的附件'        # 回應內容不寫回清單：下次編輯帶到的是自己送出去的那份
+        self.open_posts()
+        self.edit_row(pa)
+        self.d.fill('#fTitle', title)
+        self.d.poison('savePost', {'post': dict(sent, files=pb['files'], title=pb['title'])})
+        self.d.fail('adminData')
+        self.d.click('#fSave')
+        self.toasts()
+        self.edit_row(pa)
+        o = self.obs().get('form') or {}
+        self.eq(tag + '：甲的表單是送出去的內容', [o.get('title'), o.get('files')], [title, []])
+        self.d.fail(None)
+
+        tag = '認身分｜確認上一次儲存（重送）回應編號是乙'
+        pa, pb = self.two_posts()
+        self.lost_save(pa)
+        self.d.click('#fCancel')
+        self.toasts()
+        self.d.poison('savePost', {'post': dict(self.post_by_id(pa['id']), id=pb['id'])})
+        self.d.fail('adminData')
+        self.edit_row(pa)
+        self.answer()
+        self.eq(tag + '：沒確定、紀錄留著、不開表單', [self.toasts()[-1:], self.obs()['kind'], self.stored() is not None], [[WAIT_EDIT], 'posts', True])
+        self.close_panel()
+        self.check_untouched(tag, pb)
+        self.d.fail(None)
+
+        for action, sel, word in (('setPinned', '[data-pin="%s"]', '置頂'), ('setPublished', '[data-off="%s"]', '下架')):
+            pa, pb = self.two_posts()
+            for label, data in (('回應是乙', {'post': pb}), ('回應缺內容', {}), ('回應編號空', {'post': dict(pa, id='')})):
+                tag = '認身分｜%s・%s' % (word, label)
+                self.open_posts()
+                self.open_row(pa['id'])
+                self.toasts()
+                self.d.poison(action, data)
+                self.d.click(sel % pa['id'])
+                self.eq(tag + '：當結果不明', self.toasts(), [LOST_ACT])
+
+        pa, pb = self.two_posts()
+        tag = '認身分｜新增・回應編號是清單上別則'
+        title = '新增認身分 %d' % self.seed
+        self.d.open('new', TICKET)
+        self.d.fill('#fTitle', title)
+        self.d.click('#uAll')
+        self.toasts()
+        self.d.poison('savePost', {'post': dict(pb, title=title, files=[])})
+        self.d.click('#fSave')
+        self.eq(tag + '：當結果不明、不說已上架', [self.obs().get('err'), [t for t in self.toasts() if '上架' in t], self.stored() is not None], [LOST_FORM, [], True])
+        self.d.click('#fSave')
+        self.eq(tag + '：原表單再按一次照常上架', [self.toasts()[-1:], len([x for x in self.server_posts() if x['title'] == title])], [['已上架'], 1])
+
+        for label, wait in (('馬上再按', 0), ('超過 6 分鐘、改過內容再按', 6 * 60000 + 1000)):
+            tag = '認身分｜新增・回應弄丟、清單已重抓到那一則，%s' % label     # 重送拿回清單上已有的編號是合法的
+            title = '新增重送 %d %d' % (self.seed, wait)
+            self.d.open('new', TICKET)
+            self.d.fill('#fTitle', title)
+            self.d.click('#uAll')
+            self.toasts()
+            self.d.hold('savePost', lost=True)
+            self.d.click('#fSave')
+            self.d.release()
+            self.toasts()
+            if wait:
+                self.d.advance(wait)
+                self.d.fill('#fTitle', title + ' 改')
+                title += ' 改'
+            self.d.click('#fSave')
+            self.eq(tag + '：認得、只有一則', [self.toasts()[-1:], len([x for x in self.server_posts() if x['title'] == title])], [['已上架'], 1])
+
+        pa, pb = self.two_posts()
+        self.files_tmp()
+        name = os.path.basename(self.pdfs[0])
+        self.open_posts()
+        self.edit_row(pa)
+        for label, data in (('附件編號是乙的', {'id': pb['files'][0]['id'], 'name': name}), ('檔名不是剛送的', {'id': 'F-other', 'name': '別的.pdf'})):
+            self.d.poison('uploadFile', data)
+            self.d.upload(self.pdfs[:1])
+            self.eq('認身分｜上傳・%s：不收' % label, [self.obs()['form']['files'], self.obs()['err']], [[], name + '：上傳結果不完整，請再傳一次'])
+
     def probe_proto_ext(self):
         """副檔名是物件原型鍵：照「只接受 Word／PDF／Excel」擋下，不送上傳。"""
         self.files_tmp()
@@ -3124,6 +3317,7 @@ class Flow(object):
             at = todo.index(self.probe_bad_upload) + 1
             todo[at:at] = [self.probe_copy_clock, self.probe_copy_left, self.probe_copy_slow, self.probe_manual_expire, self.probe_fuzz_rows,
                            self.probe_slow_receipts, self.probe_spoil_retry, self.probe_spoil_expiry, self.probe_warn_table, self.probe_slow_rewrite, self.probe_warn_reload, self.probe_budget, self.probe_reject_gate, self.probe_proto_ext]
+            todo += [self.probe_session_copy, self.probe_reply_identity]
             todo += [self.probe_render_state, self.probe_proto_keys]     # proto_keys 會換掉整組資料，放最後
         for fn in todo:
             try:

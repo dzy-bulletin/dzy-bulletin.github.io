@@ -8,8 +8,11 @@ const vm = require('vm');
 const readline = require('readline');
 
 const ROOT = path.join(__dirname, '..');
-const API = process.argv[2];
+// 也可以被 require（e2e/admin_embed_prop.js：同一個行程裡跑，後端換成假的，不開任何埠）
+const MAIN = require.main === module;
+const API = MAIN ? process.argv[2] : 'http://127.0.0.1:1';
 if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(API || '')) { console.error('要給本機 E2E 伺服器網址 http://127.0.0.1:埠'); process.exit(2); }
+let BACKEND = null;      // 有給就不走網路：(請求物件) => 回應的文字
 
 const VOID = new Set(['input', 'br', 'img', 'hr', 'meta', 'link']);
 const unesc = (s) => String(s).replace(/&(amp|lt|gt|quot|#39);/g, (m, k) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" }[k]));
@@ -138,13 +141,14 @@ function newPage(view, ticket, carry, poison) {
     body, documentElement: new El('html', {}), visibilityState: 'visible', ...listen(page.docListeners),
     getElementById: (id) => fixed[id] || fixed.sheet.querySelector('#' + id),
     createElement: (t) => { const e = new El(t, {}); if (t === 'textarea') page.lastTa = e; return e; },
-    execCommand: () => { if (!page.legacyOk) return false; page.clip = page.lastTa.value; return true; }
+    execCommand: () => { if (page.onLegacy) page.onLegacy(page.lastTa.value); if (!page.legacyOk) return false; page.clip = page.lastTa.value; return true; }
   };
   const storage = () => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k), clear: () => m.clear() }; };
 
   function doFetch(url, opts) {
     inflight++;
-    return fetch(url, opts).then((r) => r.text()).then((t) => ({ text: () => Promise.resolve(t) })).finally(() => { inflight--; });
+    const got = BACKEND ? Promise.resolve().then(() => BACKEND(JSON.parse(opts.body))) : fetch(url, opts).then((r) => r.text());
+    return got.then((t) => ({ text: () => Promise.resolve(t) })).finally(() => { inflight--; });
   }
   const fakeFetch = (url, opts) => {
     if (!String(url).startsWith(API)) return Promise.reject(new Error('測試只准打本機伺服器：' + url));
@@ -189,7 +193,7 @@ function newPage(view, ticket, carry, poison) {
 setInterval, clearInterval, setImmediate, URL, URLSearchParams, AbortController, FileReader,
     fetch: fakeFetch, document, localStorage: storage(), sessionStorage: page.session.api, isSecureContext: true,
     performance: { now: () => Number(process.hrtime.bigint() / 1000000n) + page.mono },
-    navigator: { clipboard: { writeText: (t) => { if (page.clipHang) return new Promise((ok, no) => page.clipWaiting.push({ no, ok: () => { page.clip = t; ok(); } })); if (page.clipFail) return Promise.reject(new Error('擋')); page.clip = t; return Promise.resolve(); } } },
+    navigator: { clipboard: { writeText: (t) => { if (page.clipHang) return new Promise((ok, no) => page.clipWaiting.push({ no, text: t, ok: () => { page.clip = t; ok(); } })); if (page.clipFail) return Promise.reject(new Error('擋')); page.clip = t; return Promise.resolve(); } } },
     location: { hostname: 'localhost', search: '?mode=cloud&api=' + API + '/' + (view === 'standalone' ? '' : '&embed=dzy&view=' + view), pathname: '/index.html', origin: 'http://localhost', reload() {} },
     confirm: (msg) => { events.confirms.push(msg); return page.confirm; },
     Staff: {
@@ -337,14 +341,17 @@ async function handle(c) {
 }
 
 process.on('unhandledRejection', (e) => { if (S) S.errors.push('unhandledRejection ' + String((e && e.message) || e).slice(0, 200)); });   // 瀏覽器只會記在主控台；不能讓這支驅動整個結束
-const rl = readline.createInterface({ input: process.stdin });
-let chain = Promise.resolve();
-rl.on('line', (line) => {
-  chain = chain.then(async () => {
-    let out;
-    try { out = { ok: true, data: await handle(JSON.parse(line)) }; }
-    catch (e) { out = { ok: false, error: String((e && e.stack) || e) }; }
-    process.stdout.write(JSON.stringify(out) + '\n');
+module.exports = { handle, idle, page: () => S, backend: (f) => { BACKEND = f; } };
+if (MAIN) {
+  const rl = readline.createInterface({ input: process.stdin });
+  let chain = Promise.resolve();
+  rl.on('line', (line) => {
+    chain = chain.then(async () => {
+      let out;
+      try { out = { ok: true, data: await handle(JSON.parse(line)) }; }
+      catch (e) { out = { ok: false, error: String((e && e.stack) || e) }; }
+      process.stdout.write(JSON.stringify(out) + '\n');
+    });
   });
-});
-rl.on('close', () => { chain.then(() => process.exit(0)); });
+  rl.on('close', () => { chain.then(() => process.exit(0)); });
+}

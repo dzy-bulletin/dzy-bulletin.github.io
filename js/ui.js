@@ -20,7 +20,11 @@ var UI = (function () {
   var leave = null;
   function runLeave() { if (leave) { var f = leave; leave = null; try { f(); } catch (_) {} } }
   function onLeave(fn) { leave = fn; }
-  function sheet(html, lock) {
+  // 面板的世代，只增不減：面板換內容或關閉就加一（同仁端的任何畫面都算）。只有呼叫端明講 keep＝「管理面板重畫自己」才不加
+  var gen = 0;
+  function sheetGen() { return gen; }
+  function sheet(html, lock, keep) {
+    if (!keep) gen++;
     runLeave();
     locked = !!lock;
     var s = $('sheet'); s.innerHTML = html; s.scrollTop = 0;
@@ -29,6 +33,7 @@ var UI = (function () {
     return s;
   }
   function closeSheet() {
+    gen++;
     runLeave();
     $('mask').classList.remove('show');
     if (typeof Staff !== 'undefined') Staff.onSheetClosed();
@@ -92,6 +97,6 @@ var UI = (function () {
   }
   function fatal(msg) { $('app').innerHTML = '<div class="errbox"></div>'; $('app').firstChild.textContent = msg; }
 
-  return { $: $, esc: esc, toast: toast, sheet: sheet, closeSheet: closeSheet, onLeave: onLeave, sheetOpen: sheetOpen, busy: busy,
+  return { $: $, esc: esc, toast: toast, sheet: sheet, sheetGen: sheetGen, closeSheet: closeSheet, onLeave: onLeave, sheetOpen: sheetOpen, busy: busy,
     ficon: ficon, fileRow: fileRow, view: view, store: store, fmtTime: fmtTime, fatal: fatal };
 })();
