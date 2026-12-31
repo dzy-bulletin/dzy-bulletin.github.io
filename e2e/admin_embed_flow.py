@@ -2412,6 +2412,95 @@ class Flow(object):
             self.d.win_focus()
             self.eq('工作階段｜之後回到頁面：照樣補寫', self.d.clip_get(), EXPIRED_TEXT)
 
+        self.probe_session_code()
+
+    CODE_GONE = '啟用碼訊息已清掉，請到同仁名單重新產生'
+    CODE_MAYBE = '剪貼簿裡可能是啟用碼訊息，請不要貼到別處。要給同仁請到同仁名單重新產生一組。'
+    CODE_LATE = '剛才那次複製太晚完成：剪貼簿已換成提示文字。要給同仁請到同仁名單重新產生啟用碼。'
+    CODE_DONE = '已清掉剪貼簿裡的啟用碼訊息'
+
+    def probe_session_code(self):
+        """啟用碼訊息的複製走名單那條路：失效後晚成功＝改寫＋警告，晚失敗＝不走傳統複製。"""
+        p = self.listed_post()
+
+        def code_screen():
+            self.d.clip_hang(False)
+            if self.warns():
+                self.d.click('.copy-warn button')
+            self.d.open('standalone', self.admin_token())
+            self.d.click('[data-at="staff"]')
+            self.d.click('[data-ic]' if self.d.texts('[data-ic]') else '[data-rp]')
+            self.d.clip_set('（原本的東西）')
+
+        def back_then(lose):
+            def run():
+                self.d.click('#cdBack')
+                lose()
+            return run
+
+        def auth_from_panel():
+            self.d.click('[data-at="posts"]')
+            self.d.fail('setPinned', 'AUTH')
+            self.d.click('[data-pin="%s"]' % p['id'])
+            self.d.fail(None)
+
+        def auth_on_reload():
+            self.d.fail('adminData', 'AUTH')
+            self.d.click('#cdBack')
+            self.d.fail(None)
+
+        ways = (('置頂回 AUTH', back_then(auth_from_panel)), ('重抓清單回 AUTH', auth_on_reload),
+                ('按登出', back_then(lambda: self.d.click('#lock'))), ('按關閉', back_then(lambda: self.d.click('[data-close]'))),
+                ('另一分頁換人登入', lambda: self.d.set_token('別人的憑證')))
+        for label, lose in ways:
+            for outcome in ('晚成功', '晚失敗（傳統複製可用）', '晚失敗（只能手動）'):
+                tag = '工作階段｜啟用碼 × %s × %s' % (label, outcome)
+                code_screen()
+                self.d.clip_hang(True, outcome == '晚失敗（傳統複製可用）')
+                self.d.click('#cdCopy')
+                lose()
+                self.toasts()
+                if outcome == '晚成功':
+                    self.d.clip_accept()
+                    self.eq(tag + '：不說已複製、警告不要貼', [[t for t in self.toasts() if '已複製' in t], self.warns()], [[], [self.CODE_MAYBE]])
+                    self.d.clip_accept()
+                    self.eq(tag + '：剪貼簿改寫成提示文字', [self.d.clip_get(), self.warns()], [self.CODE_GONE, [self.CODE_LATE]])
+                else:
+                    self.d.clip_reject()
+                    self.eq(tag + '：不走傳統複製、不叫出手動畫面',
+                            [self.d.clip_get(), self.obs().get('manual'), [t for t in self.toasts() if '已複製' in t]], ['（原本的東西）', None, []])
+                self.d.clip_hang(False)
+
+        tag = '工作階段｜啟用碼改寫沒成、整頁重載'            # 警告留著（只存訊息代號），之後補寫的是啟用碼的提示文字
+        code_screen()
+        self.d.clip_hang(True)
+        self.d.click('#cdCopy')
+        self.d.set_token('別人的憑證')
+        self.d.clip_accept()
+        msg = self.d.clip_get()
+        self.d.clip_reject()
+        self.d.clip_hang(False)
+        self.check(tag + '：儲存裡沒有啟用碼訊息', '啟用碼：' in msg and '啟用碼：' not in json.dumps(self.d.clip_store(), ensure_ascii=False), self.d.clip_store())
+        self.d.reload('standalone', self.admin_token())          # 同一種網址重載（嵌入版與獨立版的紀錄各自分開）
+        self.eq(tag + '：警告還在', self.warns(), [self.CODE_MAYBE])
+        self.d.win_focus()
+        self.eq(tag + '：回到頁面補寫', [self.d.clip_get(), self.warns()], [self.CODE_GONE, [self.CODE_DONE]])
+        self.d.click('.copy-warn button')
+
+        tag = '工作階段｜啟用碼手動畫面'
+        for label, lose, want in (('沒換人', lambda: None, None), ('另一分頁換人後', lambda: self.d.set_token('別人的憑證'), self.CODE_GONE)):
+            code_screen()
+            self.d.clip_hang(True)
+            self.d.clip_fail(True)
+            self.d.click('#cdCopy')
+            self.d.clip_reject()
+            self.d.clip_hang(False)
+            lose()
+            self.d.copy_event()
+            got = self.d.clip_get()
+            self.check(tag + '：%s按複製' % label, got == want if want else '啟用碼：' in got, got[:40])
+            self.d.clip_fail(False)
+
     # ----- 寫入的成功回應認身分：認不出就當結果不明、任何公告都不動 -----
     def two_posts(self):
         """甲：沒有附件；乙：有一個附件。"""
@@ -2451,17 +2540,36 @@ class Flow(object):
             self.check_untouched(tag, pb)
             self.d.fail(None)
 
-        tag = '認身分｜編輯・編號對但內容換成乙的附件'        # 回應內容不寫回清單：下次編輯帶到的是自己送出去的那份
+        # 認得身分之後，清單用的是後端回應的內容（後端會整理欄位），不是送出去的那份；清單重抓失敗時編輯底稿也是它
+        tidied = {'title': title + '（後端整理）', 'files': [{'id': 'srv-1', 'name': '後端改名.pdf', 'type': 'pdf', 'size': 10}]}
+        want = [tidied['title'], ['後端改名.pdf']]
+        tag = '認身分｜儲存・後端整理過內容'
         self.open_posts()
         self.edit_row(pa)
         self.d.fill('#fTitle', title)
-        self.d.poison('savePost', {'post': dict(sent, files=pb['files'], title=pb['title'])})
+        self.d.poison('savePost', {'post': dict(self.post_by_id(pa['id']), **tidied)})
         self.d.fail('adminData')
         self.d.click('#fSave')
         self.toasts()
         self.edit_row(pa)
         o = self.obs().get('form') or {}
-        self.eq(tag + '：甲的表單是送出去的內容', [o.get('title'), o.get('files')], [title, []])
+        self.eq(tag + '：重抓失敗時編輯底稿是後端回應', [o.get('title'), o.get('files')], want)
+        self.d.fail(None)
+
+        tag = '認身分｜確認上一次儲存（重送）・後端整理過內容'
+        pa, pb = self.two_posts()
+        self.lost_save(pa)
+        self.d.click('#fCancel')
+        self.toasts()
+        self.d.poison('savePost', {'post': dict(self.post_by_id(pa['id']), **tidied)})
+        self.d.fail('adminData')
+        self.edit_row(pa)
+        self.toasts()
+        self.answer()
+        self.eq(tag + '：重抓失敗時不開編輯表單', [self.obs().get('kind'), '先不開放編輯' in ''.join(self.toasts())], ['posts', True])
+        self.close_panel()
+        row = ''.join(self.d.texts('[data-sel="%s"]' % pa['id']))
+        self.check(tag + '：清單那一列是後端回應的標題', tidied['title'] in row, row)
         self.d.fail(None)
 
         tag = '認身分｜確認上一次儲存（重送）回應編號是乙'

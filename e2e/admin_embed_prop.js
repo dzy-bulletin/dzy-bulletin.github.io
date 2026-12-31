@@ -14,7 +14,7 @@ const D = require('./admin_embed_dom.js');
 const argv = process.argv.slice(2);
 const arg = (name, dflt) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : dflt; };
 const SEQS = Number(arg('--seqs', 3000)), SEEDS = String(arg('--seeds', '11,22,33')).split(',').map(Number), ONLY = arg('--only', '');
-const TICKET = 'e2ea' + '0'.repeat(57) + '005', EXPIRED = '未簽名名單已過期，請回公告管理重新複製';
+const TICKET = 'e2ea' + '0'.repeat(57) + '005', EXPIRED = '未簽名名單已過期，請回公告管理重新複製', CODE_GONE = '啟用碼訊息已清掉，請到同仁名單重新產生';
 
 /* ---------- 假後端 ---------- */
 let W = null;
@@ -79,7 +79,8 @@ function rng(seed) {          // mulberry32
 /* ---------- 性質一：剪貼簿 ---------- */
 async function copySequences(seed, n) {
   const rand = rng(seed), pick = (a) => a[Math.floor(rand() * a.length)];
-  const bad = {}, cover = { '失效後晚成功': 0, '失效後晚失敗': 0, '有效晚成功': 0, '啟用碼複製': 0, '補寫': 0 };
+  const bad = {}, cover = { '失效後晚成功': 0, '失效後晚失敗': 0, '有效晚成功': 0, '啟用碼複製': 0, '啟用碼失效後晚成功': 0, '補寫': 0 };
+  const rewrite = (t) => t === EXPIRED || t === CODE_GONE, secret = (t) => t[0] === '「' || t.indexOf('啟用碼：') >= 0;   // 改寫用的提示文字／不能留在剪貼簿的內容
   let steps = 0;
   for (let i = 0; i < n; i++) {
     const alone = rand() < 0.6, view = alone ? 'standalone' : 'posts', trace = [view];
@@ -93,24 +94,25 @@ async function copySequences(seed, n) {
       if (!alone) { const r = page.sheet.querySelector('.bm-r.is-sel'); return r ? r.dataset.sel : null; }
       const b = page.sheet.querySelectorAll('[data-rx]').find((x) => x.textContent === '收起回條'); return b ? b.dataset.rx : null;
     };
-    const tag = () => page.clipWaiting.forEach((w) => { if (w.sess === undefined) { w.sess = sess; w.shown = shown; w.post = expanded(); if (w.text !== EXPIRED) w.n = ++copies; } });
+    const tag = () => page.clipWaiting.forEach((w) => { if (w.sess === undefined) { w.sess = sess; w.shown = shown; w.post = expanded(); if (!rewrite(w.text)) w.n = ++copies; } });
     const invalid = (w) => w.sess !== sess || (w.text[0] === '「' && w.shown !== shown);
     // 一次只讓一筆寫入有結果，才分得出畫面上的反應是哪一筆造成的
     async function finish(idx, success, legacy) {
       const w = page.clipWaiting.splice(idx, 1)[0];
       if (!w) return;
-      const roster = w.text[0] === '「', code = w.text.indexOf('啟用碼') >= 0, stalew = invalid(w), manualBefore = has('textarea');
+      const roster = w.text[0] === '「', code = w.text.indexOf('啟用碼：') >= 0, stalew = invalid(w), manualBefore = has('textarea');
       page.events.toasts.length = 0; legacyLog = []; page.legacyOk = legacy;
       if (success) w.ok(); else w.no(new Error('擋'));
       await settle();
       const said = page.events.toasts.some((t) => t.indexOf('已複製') >= 0);
       if ((roster || code) && stalew) cover[success ? '失效後晚成功' : '失效後晚失敗']++;
       if ((roster || code) && !stalew && success) cover['有效晚成功']++;
-      if (w.text === EXPIRED) cover['補寫']++;
+      if (rewrite(w.text)) cover['補寫']++;
+      if (code && stalew && success) cover['啟用碼失效後晚成功']++;
       if (stalew && said) violate('失效後顯示已複製');
-      if (success && roster) stale = stalew;
+      if (success && (roster || code)) stale = stalew;
       else if (success) stale = false;
-      if (success && roster && stalew && !warns()) violate('失效後晚成功沒有警告');
+      if (success && (roster || code) && stalew && !warns()) violate('失效後晚成功沒有警告');
       if (success && (roster || code) && !stalew && !aged && !said) violate('沒失效卻沒說已複製');
       if (!success && stalew && legacyLog.length) violate('失效後走傳統複製');
       if (!success && stalew && !manualBefore && has('textarea')) violate('失效後叫出手動複製畫面');
@@ -157,14 +159,15 @@ async function copySequences(seed, n) {
         if (vis && has('#pc')) add('重新登入', 4, async () => { await D.handle({ op: 'fill', sel: '#pc', value: '1234' }); await click('#pcGo'); sess++; out = false; });
         if (vis && has('[data-at="staff"]')) add('切同仁名單', 2, async () => { await click('[data-at="staff"]'); shown++; });
         if (vis && has('[data-at="posts"]')) add('切回公告', 1, async () => { await click('[data-at="posts"]'); shown++; });
-        if (vis && has('[data-ic]')) add('產生啟用碼', 3, async () => { await click('[data-ic]'); });
+        if (vis && has('[data-ic]')) add('產生啟用碼', 3, async () => { await click('[data-ic]'); if (has('#cdCopy')) sess++; });   // 啟用碼畫面蓋掉清單＝換了一段
+        if (vis && has('#cdBack')) add('啟用碼按完成', 3, async () => { await click('#cdBack'); });
         if (vis && has('#cdCopy')) add('複製啟用碼', 6, async () => { cover['啟用碼複製']++; await click('#cdCopy'); });
       }
       add('叫醒補寫', 1, async () => { await D.handle({ op: pick(['winFocus', 'visible']) }); });
       if (warns()) add('按知道了', 1, async () => { await click('.copy-warn button'); stale = false; });
       if (vis && has('textarea')) add('手動複製', 2, async () => {
         await D.handle({ op: 'copyEvent' });
-        if (manualSess !== sess && page.clip[0] === '「' && !warns()) violate('失效後的手動複製畫面仍交出名單');
+        if (manualSess !== sess && secret(page.clip) && !warns()) violate('失效後的手動複製畫面仍交出名單或啟用碼');
         if (manualSess === sess) stale = false;
       });
       add('撥快', 1, async () => { const ms = pick([2000, 11000, 2000, 11000, 301000]); if (ms > 300000) aged = true; await D.handle({ op: 'advance', ms }); });
@@ -248,23 +251,27 @@ async function writeCases() {
   const fill = (title) => D.handle({ op: 'fill', sel: '#fTitle', value: title });
 
   for (const [label, kind, fn] of POST_MUTATIONS) {
+    // 這一則清單上可以是什麼：原本的、送出的；認得身分（fine）時清單採用後端回應，所以回應的內容也算
+    let reply = null;
+    const seen = (d) => { const orig = clone(d), r = fn(d); reply = r && r.post ? clone(Object.assign({}, orig.post, r.post)) : null; return r; };
+    const mineMay = () => [{ title: titleNow, files: [] }].concat(kind === 'fine' && reply ? [{ title: reply.title, files: reply.files.map((x) => x.name) }] : []);
     await one('編輯儲存', label, async (violate) => {
       await open('posts'); const before = clone(W.posts);
       await startEdit('P-1'); await fill(titleNow); toasts();
-      mutate('savePost', fn); W.adminDown = true; await click('#fSave');
+      mutate('savePost', seen); W.adminDown = true; await click('#fSave');
       const said = toasts().filter((t) => SUCCESS.test(t));
       if (kind === 'bad' && said.length) violate('顯示成功');
       if (kind === 'bad' && !pending()) violate('待確認紀錄被清掉');
-      await untouched(before, 'P-1', [{ title: titleNow, files: [] }], violate);
+      await untouched(before, 'P-1', mineMay(), violate);
     });
     await one('確認上一次儲存（重送）', label, async (violate) => {
       await open('posts'); const before = clone(W.posts);
       await startEdit('P-1'); await fill(titleNow); W.lostNext = true; W.adminDown = true; await click('#fSave');
       await click('#fCancel'); toasts();
-      mutate('savePost', fn); await click('[data-sel="P-1"]'); await click('[data-ed="P-1"]'); await click('[data-ask="yes"]');
+      mutate('savePost', seen); await click('[data-sel="P-1"]'); await click('[data-ed="P-1"]'); await click('[data-ask="yes"]');
       if (kind === 'bad' && toasts().some((t) => SUCCESS.test(t) || t.indexOf('確認存好') >= 0)) violate('顯示成功');
       if (kind === 'bad' && !pending()) violate('待確認紀錄被清掉');
-      await untouched(before, 'P-1', [{ title: titleNow, files: [] }], violate);
+      await untouched(before, 'P-1', mineMay(), violate);
     });
     await one('新增', label, async (violate) => {
       await open('standalone'); const before = clone(W.posts);

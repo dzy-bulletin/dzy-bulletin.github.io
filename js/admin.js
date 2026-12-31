@@ -59,15 +59,6 @@ var Admin = (function () {
     return id ? got === id : !!got && (had || postIds()).indexOf(got) < 0;
   }
   var hadBy = map();   // 冪等鍵 → 第一次用它送出時清單上的公告編號
-  // 儲存成功後寫回手上清單的那一則（只認送出的編號；新增的清單上沒有它、不寫）。內容欄位用送出去的那份（照後端 savePost 的整理方式），
-  // 回應只拿來取上下架狀態：回應裡的內容就算錯了，也不會變成下次編輯帶出、再送出去的附件
-  function writeBack(sent, got) {
-    if (!a.data || !sent.id) return;
-    a.data.posts.forEach(function (x) {
-      if (x.id === sent.id) Object.assign(x, got, { id: sent.id, title: String(sent.title).trim(), body: String(sent.body || ''), units: L.normUnits(sent.units),
-        publishOn: sent.publishOn, expiresOn: sent.expiresOn || '', pinned: !!sent.pinned, files: sent.files.slice() });
-    });
-  }
   // 上傳回來的要是剛送的那個檔、而且是新的附件編號（不是這份草稿或任何公告已經有的）
   function sentFile(f, name) {
     if (!(goodFile(f) && f.id && f.name === name)) return false;
@@ -85,6 +76,7 @@ var Admin = (function () {
   function stamp() { return { t: ticks(), w: Date.now() }; }
   function age(s) { return s ? Math.max(ticks() - s.t, Date.now() - s.w) : Infinity; }
   var COPY_MS = 5 * 60000, COPY_SLOW_MS = 10000, SPOIL_MS = 10 * 60000, EXPIRED_TEXT = '未簽名名單已過期，請回公告管理重新複製';
+  var CODE_GONE_TEXT = '啟用碼訊息已清掉，請到同仁名單重新產生';   // 啟用碼訊息不能用了：改寫剪貼簿用的提示文字
   function newReqId() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 10); }
 
   // 紀錄也放 sessionStorage：管理系統切「公告／公告管理／新增公告」是整頁重載。送出當下就寫、拿到確定結果才清。
@@ -154,7 +146,7 @@ var Admin = (function () {
         if (r.ok && !sentPost(r.data, rec.post.id, rec.had)) r = { ok: false, code: 'BAD_DATA' };
         if (r.ok) {
           clearRec(rec); a.dirty = true;
-          writeBack(rec.post, r.data.post);
+          if (a.data) a.data.posts.forEach(function (x) { if (x.id === r.data.post.id) Object.assign(x, r.data.post); });
         } else if (REFUSED[r.code]) { rec.at = was; remember(rec); }   // 被回絕＝這次沒寫：時間照原本那次算
         return r;
       });
@@ -626,12 +618,12 @@ var Admin = (function () {
         [a.lost[r.data.post.id], a.lostNew, a.pend].forEach(function (rec) { if (rec && rec.reqId === rid) clearRec(rec); });
         forget(rid);
         // 先把存好的內容（含附件）寫回手上的清單：清單重抓失敗時，再點「編輯」帶到的也不會是舊附件
-        writeBack(post, r.data.post);
+        if (a.data) a.data.posts.forEach(function (x) { if (x.id === r.data.post.id) Object.assign(x, r.data.post); });
         var st = r.data.post.status.state;
         // 回應回來時人可能已經離開那張表單：提示要講是「剛才那則」；畫面上若是別則的草稿，不清、不跳頁。
         // 同一則（含取消後又點開它）照舊清掉：那份草稿是存檔前的內容，再存會把剛存的附件蓋掉
         var left = a.draft !== d, mine = !left || a.edit === r.data.post.id;
-        var savedMsg = (left ? '剛才那則' : '') + (st === 'off' ? '已儲存（這則目前是下架狀態）' : wasEdit ? '已儲存' : st === 'plan' ? '已排定，' + L.fmtMD(post.publishOn) + ' 上架' : '已上架');
+        var savedMsg = (left ? '剛才那則' : '') + (st === 'off' ? '已儲存（這則目前是下架狀態）' : wasEdit ? '已儲存' : st === 'plan' ? '已排定，' + L.fmtMD(r.data.post.publishOn) + ' 上架' : '已上架');
         UI.toast(savedMsg);
         if (mine) {   // 管理系統「新增公告」分頁：存完留在空白表單；其他（含從公告管理點編輯）回公告管理
           a.edit = null; a.draft = null; a.files = []; a.tab = a.embed === 'new' ? 'new' : 'posts'; a.filter = st;
@@ -744,7 +736,8 @@ var Admin = (function () {
   /* ---------- 複製文字（clipboard 不可用時退回手動複製） ---------- */
   // still：非同步失敗後走退路前再問一次「這份文字還能用嗎」，不能用回 null（不複製、不顯示）
   /* 複製相關的訊息分兩樣、分開放、互不蓋掉。
-   * (i) 剪貼簿警告（變數 spoil、元素 .copy-warn）：不能用的名單寫進了剪貼簿。
+   * (i) 剪貼簿警告（變數 spoil、元素 .copy-warn）：不能用的名單或啟用碼訊息寫進了剪貼簿（下表的「名單」兩者都算；
+   *     啟用碼只換提示文字與訊息代號 code*，狀態怎麼走完全相同）。
    *     無＝沒有這回事；待補寫＝舊名單可能還在，之後點畫面／回到這一頁會再寫一次提示文字；
    *     過期＝同樣可能還在，但補寫額度用完不再補寫；已清掉＝已換成提示文字，訊息留到按「知道了」。
    *
@@ -773,13 +766,17 @@ var Admin = (function () {
   var SPOIL_TEXT = Object.assign(map(), {
     maybe: MAYBE_OLD,
     late: '剛才那次複製太晚完成，名單已經不能用：剪貼簿已換成提示文字。請回到公告再按一次複製。',
-    done: '已清掉剪貼簿裡的舊名單'
+    done: '已清掉剪貼簿裡的舊名單',
+    codeMaybe: '剪貼簿裡可能是啟用碼訊息，請不要貼到別處。要給同仁請到同仁名單重新產生一組。',
+    codeLate: '剛才那次複製太晚完成：剪貼簿已換成提示文字。要給同仁請到同仁名單重新產生啟用碼。',
+    codeDone: '已清掉剪貼簿裡的啟用碼訊息'
   });
+  function codeSpoil(msg) { return msg.indexOf('code') === 0; }
   var copying = 0, copySeq = 0, spoil = null, watching = false;   // copying＝正在寫進剪貼簿的正常內容筆數；copySeq＝第幾次按複製
   /* 所有由程式寫剪貼簿的路都走這裡。writeText 送出後收不回來；被拒後要改走傳統複製的那一刻，一律用 still 再問一次，
    * 正常內容另外要求「之後沒有又按別的複製」。回 null＝這份不能用了、沒寫；回 undefined＝被後來的複製取代、不用再提 */
   function copyText(t, still) {
-    if (t === EXPIRED_TEXT) return writeClip(t, still);
+    if (t === EXPIRED_TEXT || t === CODE_GONE_TEXT) return writeClip(t, still);
     var n = ++copySeq;
     var latest = function () { return n === copySeq && (!still || still()); };
     copying++;
@@ -807,7 +804,17 @@ var Admin = (function () {
     var ta = s.querySelector('textarea'), live = session();
     ta.value = t; ta.select();
     s.querySelector('#stBack').onclick = function () { render(); };
-    if (!at) return;
+    if (!at) {                                               // 啟用碼訊息（沒有時效）：工作階段換掉後按複製，交出去的是提示文字
+      ta.oncopy = function (e) {
+        if (live()) {                                        // 自己按出來的新內容（沒選到字就沒寫進去，不算）
+          if (typeof ta.selectionStart !== 'number' || ta.selectionStart !== ta.selectionEnd) endSpoil();
+          return;
+        }
+        e.preventDefault(); if (e.clipboardData) { e.clipboardData.setData('text/plain', CODE_GONE_TEXT); if (spoil) cleared(spoil, codeSpoil(spoil.msg) ? 'codeDone' : 'done'); }
+        ta.value = CODE_GONE_TEXT;
+      };
+      return;
+    }
     var expire = function () { ta.value = EXPIRED_TEXT; s.querySelector('.hint').textContent = '名單超過 5 分鐘，已經收起來。請按「返回」，重新讀取後再複製。'; };
     var timer = setTimeout(expire, Math.max(0, COPY_MS - age(at)) + 1000);
     ta.oncopy = function (e) {
@@ -815,7 +822,7 @@ var Admin = (function () {
         if (typeof ta.selectionStart !== 'number' || ta.selectionStart !== ta.selectionEnd) endSpoil();
         return;
       }
-      e.preventDefault(); if (e.clipboardData) { e.clipboardData.setData('text/plain', EXPIRED_TEXT); if (spoil) cleared(spoil, 'done'); }
+      e.preventDefault(); if (e.clipboardData) { e.clipboardData.setData('text/plain', EXPIRED_TEXT); if (spoil) cleared(spoil, codeSpoil(spoil.msg) ? 'codeDone' : 'done'); }
       expire();
     };
     UI.onLeave(function () { clearTimeout(timer); });
@@ -872,14 +879,14 @@ var Admin = (function () {
     try { var raw = sessionStorage.getItem(key); if (raw === null) return; r = JSON.parse(raw); } catch (e) {}
     if (!obj(r) || !str(r.msg) || !SPOIL_TEXT[r.msg]) return saveSpoil();   // spoil 是 null＝清掉這筆
     var sane = num(r.at) && num(r.until) && num(r.left) && r.left >= 0 && r.left <= SPOIL_MS && r.until - r.at <= SPOIL_MS &&
-      (r.msg === 'maybe' ? r.state === 'pending' || r.state === 'expired' : r.state === 'cleared');
+      (r.msg === 'maybe' || r.msg === 'codeMaybe' ? r.state === 'pending' || r.state === 'expired' : r.state === 'cleared');
     var state = sane ? r.state : 'expired', left = 0;
     if (state === 'pending') {
       var now = Date.now();
       left = r.at <= now ? Math.min(r.left, r.until - now) : 0;   // 頁面沒活著的那段以牆上時間為準；往回調也加不回 left
       if (!(left > 0)) { state = 'expired'; left = 0; }
     }
-    spoil = { state: state, msg: sane ? r.msg : 'maybe', at: sane ? r.at : 0, until: sane ? r.until : 0, left: left, seen: stamp() };
+    spoil = { state: state, msg: sane ? r.msg : codeSpoil(r.msg) ? 'codeMaybe' : 'maybe', at: sane ? r.at : 0, until: sane ? r.until : 0, left: left, seen: stamp() };
     showSpoil();
     watchSpoil();
     saveSpoil();
@@ -896,8 +903,8 @@ var Admin = (function () {
   // 不能用的名單已經寫進剪貼簿、收不回來：再寫一次蓋掉。改寫沒成就留著「請不要貼上」，
   // 之後使用者點畫面或回到這一頁時再補寫（頁面失焦時瀏覽器會拒絕寫剪貼簿）。
   // 補寫額度 10 分鐘（從發現舊名單寫進去那一刻起算）：更久以後剪貼簿多半是使用者別處複製的東西，不該蓋。上限的條件見 charge 上方
-  function spoilCopy() {
-    var now = Date.now(), job = spoil = { state: 'pending', msg: 'maybe', at: now, until: now + SPOIL_MS, left: SPOIL_MS, seen: stamp() };
+  function spoilCopy(code) {                                 // code＝寫進去的是啟用碼訊息（不是名單）
+    var now = Date.now(), job = spoil = { state: 'pending', msg: code ? 'codeMaybe' : 'maybe', at: now, until: now + SPOIL_MS, left: SPOIL_MS, seen: stamp() };
     showSpoil();
     saveSpoil();
     watchSpoil();
@@ -906,15 +913,15 @@ var Admin = (function () {
   }
   function writeSpoil(job, done) {
     // 寫入被拒、要改走傳統複製的那一刻：還是這次發寫入時的工作階段、同一份工作、沒按知道了或補寫成功、額度還有、沒有另一次複製在路上
-    var live = session();
+    var live = session(), code = codeSpoil(job.msg);
     var still = function () {
       charge();
       if (copying) job.deferred = true;
       return live() && spoil === job && job.state === 'pending' && !copying;
     };
-    copyText(EXPIRED_TEXT, still).then(function (ok) {
+    copyText(code ? CODE_GONE_TEXT : EXPIRED_TEXT, still).then(function (ok) {
       if (spoil !== job || job.state === 'cleared') return;  // 期間有新的成功複製、按了「知道了」、又有新的舊名單，或別次已經補寫成功
-      if (ok) return cleared(job, done);
+      if (ok) return cleared(job, !code ? done : done === 'late' ? 'codeLate' : 'codeDone');
       saveSpoil();
     });
   }
@@ -945,8 +952,8 @@ var Admin = (function () {
       var live = session();
       copyText(msg, live).then(function (ok) {
         if (ok === undefined) return;
-        // 工作階段已經換掉：不說已複製、不叫出手動畫面。寫成了也不改寫——不是名單，而這組碼只顯示這一次
-        if (!live()) { if (!ok) UI.toast('剛才沒有複製成功'); return; }
+        // 工作階段已經換掉：同名單那條路——不說已複製、不叫出手動畫面；寫成了就改寫成提示文字並警告
+        if (!live()) { if (ok) spoilCopy(true); else UI.toast('剛才沒有複製成功'); return; }
         if (ok) UI.toast('已複製，請私訊給本人'); else showText(msg);
       });
     };
