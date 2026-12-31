@@ -445,6 +445,17 @@ class PwDriver(object):
         self.idle()
         return self._loc(sel).evaluate('e => !!e.disabled')
 
+    def blocked(self, sel):
+        """按鈕中心點最上層就是它＝回 None；看不到或被蓋住＝回原因（is_visible 抓不到被裁成 1px、再被內容蓋住的鈕）。"""
+        self.idle()
+        return self._loc(sel).evaluate("""e => {
+          e.scrollIntoView({ block: 'nearest' });
+          const r = e.getBoundingClientRect();
+          if (getComputedStyle(e).visibility !== 'visible' || r.width < 2 || r.height < 2) return '按鈕沒有畫出來';
+          const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+          if (top && e.contains(top)) return null;
+          return top ? '按鈕被 <' + top.tagName.toLowerCase() + ' class="' + top.className + '"> 蓋住，使用者看不到也按不到' : '按鈕在畫面外'; }""")
+
     def advance(self, ms):
         self.real_frame().evaluate("""ms => { if (window.__skew === undefined) { const n = Date.now.bind(Date); window.__skew = 0; Date.now = () => n() + window.__skew; }
           window.__skew += ms; }""", ms)

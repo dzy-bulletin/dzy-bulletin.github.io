@@ -209,6 +209,12 @@ class Flow(object):
             self.close_panel()
             break
 
+    def check_back(self, label):
+        """嵌入版手動複製畫面看得到返回鈕。假 DOM 不算版面（standalone），只有瀏覽器驗。"""
+        if not self.d.standalone:
+            why = self.d.blocked('#stBack')
+            self.check('嵌入版%s看得到返回鈕' % label, why is None, why)
+
     def manual_copy(self):
         """剪貼簿兩條路都失敗 → 請手動複製畫面，內容一字不差；返回回到原面板。"""
         W = self.W
@@ -224,6 +230,7 @@ class Flow(object):
         self.d.scan('手動複製')
         self.eq('不能自動複製時顯示的文字', o.get('manual'), W.copy_text(p))
         self.eq('手動複製畫面標題', o.get('title'), '請手動複製')
+        self.check_back('手動複製畫面')
         self.d.click('#stBack')
         self.d.clip_fail(False)
         self.verify_list('手動複製返回', sel=p['id'])
@@ -3168,6 +3175,7 @@ class Flow(object):
         self.eq('手動複製退路：超過 5 分鐘不先拿舊名單出來', [self.obs().get('manual'), self.toasts()[-1:]], [None, note])
         self.d.click('[data-cp="%s"]' % p2['id'])
         self.eq('手動複製退路：重讀後的內容', self.obs().get('manual'), self.W.copy_text(p2))
+        self.check_back('手動複製退路')
         self.d.click('#stBack')
         self.d.clip_fail(False)
 

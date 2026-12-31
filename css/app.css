@@ -193,8 +193,9 @@ textarea.inp{min-height:120px;resize:vertical}
    公告管理：一則一列、點一列在右邊（手機＝全螢幕）開面板；新增公告：左標題內容附件、右對象置頂日期，「上架公告」在右上（手機固定在底部）。
    版面跟同仁名單一致（一列一筆、右側 360px 面板、「⋯」、藍色主按鈕只留一顆）。字級一律乘 var(--fz)，跟管理系統的字體大小設定走。 */
 .embed-admin .sheet{max-width:none;margin:0;max-height:none;overflow:visible;border-radius:0;box-shadow:none;background:none;padding:0}
-/* 頁頂的標題列（管理系統分頁列已經寫了「公告管理／新增公告」）：視覺上不顯示，留給讀屏軟體當頁面標題 */
-.embed-admin .sheet>.bar{position:absolute;width:1px;height:1px;padding:0;border:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+/* 頁頂的標題列（管理系統分頁列已經寫了「公告管理／新增公告」）：視覺上不顯示，留給讀屏軟體當頁面標題。
+   帶「返回／完成」的列要加 act：那顆鈕是唯一的離開方式，不能跟著藏起來 */
+.embed-admin .sheet>.bar:not(.act){position:absolute;width:1px;height:1px;padding:0;border:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .embed-admin .sheet .body{padding:12px 16px 28px}
 .embed-admin .wrap{max-width:none;padding-left:0!important;padding-right:0!important;padding-bottom:0!important}
 .embed-admin .errbox{margin:12px 16px}
