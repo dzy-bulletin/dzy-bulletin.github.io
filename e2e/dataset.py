@@ -95,6 +95,14 @@ def make(seed, today):
         p['publishOn'] = iso(pub)
         posts.append(p)
 
+    # run.py 用「第一位沒設密碼的人」走登入→開公告→看附件／簽名，這個人的看板一定要有公告可開。
+    # 約 0.24% 的種子抽到他看得到的品牌沒有任何上架中公告（例：1230611）→ 把一則上架中公告加上他的品牌。
+    # 不動用 rng：原本就有公告可開的種子，資料與改前完全相同。
+    me = next(s for s in staff if not s['pin'])
+    on = [p for p in posts if status(p, iso(today))[0] == 'on']
+    if not any(can_see(me['unit'], p, me.get('seeAll') is True) for p in on):
+        on[0]['units'] = [u for u in UNITS if u in on[0]['units'] or u == home_tab(me['unit'])]
+
     # 已讀：每則公告先抽已讀率（分層：0.05～0.95），應簽者依機率簽；只對已上架過的公告
     reads = []
     for p in posts:
