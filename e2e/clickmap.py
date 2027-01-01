@@ -14,8 +14,9 @@ key 的規則（KEY_JS 與 SCAN_JS 共用同一段邏輯，不可分岔，否則
 _KEY_LOGIC = """
   if (e.id) return '#' + e.id;
   const ENUM = ['pu', 'ps', 'tab', 'unit', 'af', 'at'];
-  const ITEM = ['pick', 'post', 'view', 'month', 'rx', 'cp', 're', 'off', 'pin', 'ed', 'rmf', 'rp', 'del', 'close', 'st'];
+  const ITEM = ['pick', 'post', 'view', 'month', 'rx', 'cp', 're', 'off', 'pin', 'ed', 'rmf', 'rp', 'del', 'close', 'st', 'sel'];
   const ds = e.dataset || {};
+  if (e.tagName === 'SUMMARY') return 'summary';
   for (const k of ENUM) if (ds[k] !== undefined) return '[data-' + k + '=' + ds[k] + ']';
   for (const k of ITEM) if (ds[k] !== undefined) return '[data-' + k + ']';
   const cls = (typeof e.className === 'string' && e.className.trim()) ? '.' + e.className.trim().split(/\\s+/)[0] : '';
@@ -48,12 +49,14 @@ SKIP = {}
 
 
 class ClickMap:
-    def __init__(self):
+    def __init__(self, extra=''):
         self.seen = {}      # key -> 第一次看到它的畫面
         self.clicked = {}   # key -> 驗證了什麼
+        # extra：另外要掃的可點元素（公告管理新版有 role=button 的列、summary、label）
+        self.scan_js = SCAN_JS.replace("select';", "select, %s';" % extra) if extra else SCAN_JS
 
     def scan(self, page, screen):
-        for k in page.evaluate(SCAN_JS):
+        for k in page.evaluate(self.scan_js):
             if k:
                 self.seen.setdefault(k, screen)
 

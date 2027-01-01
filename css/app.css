@@ -193,8 +193,9 @@ textarea.inp{min-height:120px;resize:vertical}
    公告管理：一則一列、點一列在右邊（手機＝全螢幕）開面板；新增公告：左標題內容附件、右對象置頂日期，「上架公告」在右上（手機固定在底部）。
    版面跟同仁名單一致（一列一筆、右側 360px 面板、「⋯」、藍色主按鈕只留一顆）。字級一律乘 var(--fz)，跟管理系統的字體大小設定走。 */
 .embed-admin .sheet{max-width:none;margin:0;max-height:none;overflow:visible;border-radius:0;box-shadow:none;background:none;padding:0}
-/* 頁頂的標題列（管理系統分頁列已經寫了「公告管理／新增公告」）：視覺上不顯示，留給讀屏軟體當頁面標題 */
-.embed-admin .sheet>.bar{position:absolute;width:1px;height:1px;padding:0;border:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+/* 頁頂的標題列（管理系統分頁列已經寫了「公告管理／新增公告」）：視覺上不顯示，留給讀屏軟體當頁面標題。
+   帶「返回／完成」的列要加 act：那顆鈕是唯一的離開方式，不能跟著藏起來 */
+.embed-admin .sheet>.bar:not(.act){position:absolute;width:1px;height:1px;padding:0;border:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .embed-admin .sheet .body{padding:12px 16px 28px}
 .embed-admin .wrap{max-width:none;padding-left:0!important;padding-right:0!important;padding-bottom:0!important}
 .embed-admin .errbox{margin:12px 16px}
@@ -319,6 +320,18 @@ textarea.inp{min-height:120px;resize:vertical}
 .bf-add{display:inline-flex;align-items:center;min-height:44px;padding:0 20px;border:1.5px dashed #b4b4bb;border-radius:12px;color:var(--brand);font-weight:600;font-size:calc(15px * var(--fz));cursor:pointer;background:var(--card)}
 .bf-add:hover{background:#f3f7fd}
 .bf-file:focus-visible+.bf-add{outline:2px solid var(--brand);outline-offset:2px}
+.bf-file:disabled+.bf-add{opacity:.55;pointer-events:none;cursor:default}
+/* 頁面內的確認框（上一次儲存還沒確定）：獨立網址與嵌入版共用，不能用 .mask（嵌入版的 .mask 是整頁排版） */
+.ask-mask{position:fixed;inset:0;z-index:90;background:rgba(20,20,20,.45);display:flex;align-items:center;justify-content:center;padding:16px}
+.ask-box{background:var(--card);color:var(--ink);border-radius:18px;width:100%;max-width:420px;max-height:85vh;overflow:auto;overscroll-behavior:contain;padding:18px 16px;box-shadow:0 10px 40px rgba(0,0,0,.25);font-size:calc(14px * var(--fz));overflow-wrap:anywhere}
+.ask-box h2{font-size:calc(17px * var(--fz));margin:0 0 8px}
+.ask-box ul{margin:4px 0 10px;padding-left:20px}
+.ask-acts{display:flex;flex-direction:column;gap:8px;margin-top:12px}
+/* 複製名單的訊息：剪貼簿警告（.copy-warn）與「還沒完成」提示（.copy-note）各一格、往上疊 */
+.copy-msgs{position:fixed;left:12px;right:12px;bottom:72px;margin:0 auto;max-width:520px;z-index:85;display:flex;flex-direction:column;gap:8px}
+.copy-warn,.copy-note{display:flex;align-items:center;gap:10px;background:#fff4d6;color:#6b4e00;border:1px solid #e3c46a;border-radius:14px;padding:12px 14px;box-shadow:0 8px 28px rgba(0,0,0,.2);font-size:calc(14px * var(--fz));font-weight:700}
+.copy-note{background:var(--card);color:var(--ink);border-color:#d1d1d6}
+.copy-warn span,.copy-note span{flex:1}
 .bf-tg{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:16px;padding:12px 0;border-top:1px solid #f0f0f2;border-bottom:1px solid #f0f0f2;cursor:pointer}
 .bf-tg b{display:block;font-size:calc(16px * var(--fz))}
 .bf-tg small{display:block;color:var(--sub);font-size:calc(13px * var(--fz))}
