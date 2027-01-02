@@ -139,7 +139,7 @@ def main():
         if BACKEND == 'server': srv('/__seed', data); srv('/__clock', {'offDays': 0})
         pg.goto(START); pg.evaluate('localStorage.clear()'); pg.goto(START)
         pg.wait_for_selector('[data-pu]'); scan('選名字'); shot('A01-選名字')
-        check('A 頁尾有版本號與教學連結', 'v' in text('#foot') and '使用教學' in text('#foot'))
+        check('A 頁尾有版本號與操作說明連結', 'v' in text('#foot') and '操作說明' in text('#foot'))
         for grp in ['mzt', 'mala', 'cf', 'hq']:
             click(f'[data-pu="{grp}"]', f'名單分組 {grp}'); scan('選名字-' + grp)
             if grp in D.STORES:
@@ -236,8 +236,8 @@ def main():
                 check(f'A 歷史區 {D.UNIT_NAME[u]} {m} 公告與順序', got == exp, f'{got} vs {exp}')
         click('[data-tab="board"]', '回公告'); wait(400)
 
-        click('#foot a', '使用教學連結'); pg.wait_for_load_state('load')
-        check('A 使用教學連結導向講義', pg.url.endswith('/guide.html') and '使用教學' in pg.title())
+        click('#foot a', '操作說明連結'); pg.wait_for_load_state('load')
+        check('A 操作說明連結導向說明頁', pg.url.endswith('/guide.html') and '操作說明' in pg.title())
         pg.go_back(); pg.wait_for_selector('#app .card, #app .empty', timeout=8000); wait(400)
 
         # 總部兩種身分
